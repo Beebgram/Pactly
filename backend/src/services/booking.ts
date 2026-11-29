@@ -118,10 +118,6 @@ import {
 } from "../db/escrowDisputeResolutions.js";
 import { insertAdminDecisionAuditSync } from "../db/adminDecisionAudit.js";
 import { recordEscrowEventForBothParties } from "../db/escrowEvents.js";
-import { recordEscrowDisputeResolution } from "../db/escrowDisputeResolutions.js";
-import { getEscrowDisputeResolution, recordEscrowDisputeResolution, recordEscrowDisputeResolutionSync } from "../db/escrowDisputeResolutions.js";
-import { insertAdminDecisionAuditSync } from "../db/adminDecisionAudit.js";
-import { recordEscrowEventForBothParties } from "../db/escrowEvents.js";
 import { listContractDeployments, recordContractDeployment } from "../db/escrowContractDeployments.js";
 import { escrowDisputeOpenings, bookings } from "../db/schema.js";
 import { getEscrowDisputeOpening, getEscrowDisputeOpeningsForBookings, recordEscrowDisputeOpening } from "../db/escrowDisputeOpenings.js";
@@ -800,20 +796,6 @@ function requireHoldNotDeclined(booking: BookingRow): void {
   }
 }
 
-/** Refuses {@link SlotInPastError} when the booking's slot has already
- * started (or is starting right now) according to the server clock.
- * This check applies to `lockDeposit` and `fundDeposit` -- a hold may have
- * been created when the slot was in the future, but locking/funding must
- * be refused once the slot start time has passed. */
-async function requireSlotNotInPast(db: Db, booking: BookingRow, now: number): Promise<void> {
-  if (booking.slotId !== null) {
-    const slot = await getSlotById(db, booking.slotId);
-    if (slot && slot.startsAt <= now) {
-      throw new SlotInPastError(slot.startsAt, now);
-    }
-  }
-}
-
 /**
  * A shop declines an unlocked hold on its own slot: the hold ends at once,
  * the slot is bookable again, and the client's views report it as declined.
@@ -934,15 +916,6 @@ export async function lockDeposit(
   requireHoldNotExpired(booking, now);
   await requireSlotNotInPast(db, booking, now);
 
-  // Issue #127: refuse to lock without a SEP-38 quote id, so the booking
-  // always retains its currency reference. Checked against the caller's
-  // own `deps.anchorQuoteId` -- not `booking.anchorQuoteId`, which is only
-  // ever persisted a few lines below, by this same call, once it succeeds.
-  // A rebuild (an existing, unsubmitted deploy) is exempt: the booking
-  // already has its quote id from the original lock attempt.
-  if (!booking.escrowContractId && !deps.anchorQuoteId) {
-    throw new BookingEscrowStateError(`Booking "${bookingId}" has no anchor quote id; lockDeposit requires a quote id.`);
-  }
 
   // Issue #148: a booking the shop cannot prepare for is never locked. Checked
   // here, on the server, whatever the form sent -- and before anything is

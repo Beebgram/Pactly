@@ -965,43 +965,6 @@ export const waitlistEntries = sqliteTable(
   (table) => [unique().on(table.providerProfileId, table.clientWalletAddress, table.date)],
 );
 
-/**
- * Issue #31: one in-app event row per party per booking-level action
- * (lock, release, dispute, resolve). Each party has a page of their own
- * events, newest first, linking to the booking.
- */
-export const escrowEvents = sqliteTable("escrow_events", {
-  id: text("id").primaryKey(),
-  bookingId: text("booking_id")
-    .notNull()
-    .references(() => bookings.id),
-  /** Which party this event row is visible to -- the client's wallet or the
-   * provider's wallet on this booking. */
-  walletAddress: text("wallet_address").notNull(),
-  /** `lock` | `release` | `dispute` | `resolve`. */
-  type: text("type", { enum: ["lock", "release", "dispute", "resolve"] }).notNull(),
-  /** UTC epoch seconds -- the event's own wall-clock when it was recorded. */
-  createdAt: integer("created_at").notNull(),
-});
-
-/**
- * Issue #7: one row per escrow contract id a deploy ever returned for a
- * booking, so a superseded id can be seen but never used to move money.
- */
-export const escrowContractDeployments = sqliteTable(
-  "escrow_contract_deployments",
-  {
-    bookingId: text("booking_id").notNull(),
-    /** The Trustless Work escrow's own identity (a Soroban `C...`) exactly
-     * as `deploy` returned it. */
-    contractId: text("contract_id").notNull(),
-    /** UTC epoch seconds -- when this contract id was persisted for the
-     * booking, the same clock `bookings.deploy_submitted_at` uses. */
-    deployedAt: integer("deployed_at").notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.bookingId, table.contractId] })],
-);
-
 export type WaitlistEntryRow = typeof waitlistEntries.$inferSelect;
 
 /**

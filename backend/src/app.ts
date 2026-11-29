@@ -440,7 +440,6 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     fetchImpl: options.cashOutDeps?.fetchImpl ?? localDepositDeps.fetchImpl,
   };
   const usdcTrustlineDeps = options.usdcTrustlineDeps ?? {};
-  const cashOutDeps: CashOutDeps = options.cashOutDeps ?? {};
 
   // Security headers middleware -- sets three API headers (AC1) and ensures
   // no wildcard CORS origin (AC3). Runs before every route.

@@ -1,128 +1,4 @@
 /**
-
- * Issue #52: Weekly availability range management and validation.
- * Providers can define recurring weekly availability ranges (e.g., "Monday 09:00-12:00")
- * that are validated for overlaps before saving.
- */
-
-export interface WeeklyTimeRange {
-  /** 0=Sunday, 1=Monday, ..., 6=Saturday */
-  weekday: number;
-  /** Start time in minutes from midnight (0-1439) */
-  startMinutes: number;
-  /** End time in minutes from midnight (0-1439) */
-  endMinutes: number;
-}
-
-export interface OverlapError {
-  weekday: number;
-  range1: { start: string; end: string };
-  range2: { start: string; end: string };
-}
-
-const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
-/**
- * Formats minutes since midnight as HH:MM
- */
-function formatTime(minutes: number): string {
-  const hours = Math.floor(minutes / 60);
-  const mins = minutes % 60;
-  return `${hours.toString().padStart(2, "0")}:${mins.toString().padStart(2, "0")}`;
-}
-
-/**
- * Checks if two time ranges overlap on the same day.
- * A range that ends at another's start is considered an overlap (touching ranges overlap).
- */
-function rangesOverlap(range1: WeeklyTimeRange, range2: WeeklyTimeRange): boolean {
-  if (range1.weekday !== range2.weekday) {
-    return false;
-  }
-  
-  // Two ranges overlap if one starts before the other ends AND the other starts before the first ends
-  // Since touching is considered an overlap, we use <= instead of <
-  return range1.startMinutes < range2.endMinutes && range2.startMinutes < range1.endMinutes;
-}
-
-/**
- * Issue #52: Validates that weekly availability ranges don't overlap on the same weekday.
- * Returns an array of overlap errors. Empty array means valid.
- * 
- * Edge cases:
- * - Ranges on different weekdays may share clock times (not an overlap)
- * - A range that ends at the next range's start is an overlap
- */
-export function validateWeeklyRanges(ranges: WeeklyTimeRange[]): OverlapError[] {
-  const errors: OverlapError[] = [];
-  
-  // Check each pair of ranges for overlaps
-  for (let i = 0; i < ranges.length; i++) {
-    for (let j = i + 1; j < ranges.length; j++) {
-      const range1 = ranges[i]!;
-      const range2 = ranges[j]!;
-      
-      if (rangesOverlap(range1, range2)) {
-        errors.push({
-          weekday: range1.weekday,
-          range1: {
-            start: formatTime(range1.startMinutes),
-            end: formatTime(range1.endMinutes),
-          },
-          range2: {
-            start: formatTime(range2.startMinutes),
-            end: formatTime(range2.endMinutes),
-          },
-        });
-      }
-    }
-  }
-  
-  return errors;
-}
-
-/**
- * Formats overlap errors into a human-readable error message.
- */
-export function formatOverlapErrors(errors: OverlapError[]): string {
-  if (errors.length === 0) {
-    return "";
-  }
-  
-  const messages = errors.map((error) => {
-    const weekdayName = WEEKDAY_NAMES[error.weekday] ?? `Day ${error.weekday}`;
-    return `${weekdayName}: ${error.range1.start}–${error.range1.end} overlaps with ${error.range2.start}–${error.range2.end}`;
-  });
-  
-  return messages.join("; ");
-}
-
-export class WeeklyRangeOverlapError extends Error {
-  constructor(
-    public readonly overlaps: OverlapError[],
-    message?: string,
-  ) {
-    super(message || formatOverlapErrors(overlaps));
-    this.name = "WeeklyRangeOverlapError";
-  }
-}
-
-/**
- * Availability services: one-off closures as an overlay on a provider's
- * repeating slot pattern, and the appointment buffer that keeps a gap after
- * a locked booking.
- *
- * A single day off must not mean deleting that day's slots and rebuilding
- * them next week, so a closure hides a *calendar date*; the slot rows stay
- * exactly where they are and reopening the date reveals them again. Nothing
- * here touches bookings: a date holding a locked booking is refused outright
- * (with the booking's id, so the panel can name it) rather than silently
- * cancelling anyone's appointment.
- *
- * After a locked booking ends, `bufferMinutes` stay free before another
- * slot of the same shop is offered. Weekly hours and existing locked
- * bookings are never rewritten here -- this module only filters what clients
- * are shown (and what `holdSlot` may claim).
  * Availability services:
  * - Weekly recurring availability validation (Issue #52)
  * - Break windows inside a day's hours (Issue #65)
@@ -143,7 +19,6 @@ import {
   listOpenSlotsInRange,
   type ListFutureSlotsOptions,
 } from "../db/availabilitySlots.js";
-import { releaseUnpaidHoldsForProviderDate, rescheduleBookingSlot } from "../db/bookings.js";
 import {
   releaseUnpaidHoldsForProviderDate,
   rescheduleBookingSlot,
@@ -157,7 +32,6 @@ import {
   listLockedBookingsOnDate,
 } from "../db/closedDates.js";
 import { getProviderProfileById, getProviderProfileByWallet } from "../db/providerProfiles.js";
-import { NotAProviderError } from "./profile.js";
 import {
   BookingEscrowStateError,
   SlotUnavailableError,
@@ -169,6 +43,8 @@ import { NotAProviderError } from "./profile.js";
 import { zonedClock } from "./timezone.js";
 
 export { NotAProviderError };
+
+
 // ---------------------------------------------------------------------------
 // Weekly availability range validation (Issue #52)
 // ---------------------------------------------------------------------------
@@ -464,7 +340,6 @@ export function filterSlotsOutsideBreaks(
  */
 
 
-
 export class InvalidClosedDateError extends Error {
   readonly details: Record<string, string>;
   constructor(date: unknown) {
@@ -526,10 +401,7 @@ export async function closeDate(
   return listClosedDates(db, providerProfileId);
 }
 
-/** Alias named for the shop-facing wording of the date-closure overlay. */
-
 /** Alias named for the shop-facing wording. */
-
 export const closeAvailabilityDate = closeDate;
 
 /** Removes a closure. Removing a date that was never closed is a no-op. */
@@ -555,7 +427,7 @@ export async function listClosedDatesForWallet(db: Db, walletAddress: string): P
   return listClosedDates(db, providerProfileId);
 }
 
-----------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // Appointment buffers
 // ---------------------------------------------------------------------------
 /**
@@ -564,6 +436,8 @@ export async function listClosedDatesForWallet(db: Db, walletAddress: string): P
  * existing locked bookings are never rewritten here -- this module only
  * filters what clients are shown (and what `holdSlot` may claim).
  */
+
+
 /** True when `slotStartsAt` falls in the half-open window
  * `[sessionEnd, sessionEnd + buffer)` after a locked booking that started
  * at `lockedStartsAt`. A buffer of zero never blocks (adjacent stays). */
@@ -689,161 +563,6 @@ export async function listEarliestOfferedSlotsByProvider(
 
   return result;
 }
-// ---------------------------------------------------------------------------
-// Issue #65: a break cut out of one day's hours. A weekday's working hours
-// are a continuous range; a break is a `[startMinute, endMinute)` window
-// inside that range, named in the shop's own wall clock. Slots are not
-// offered during it; the hours before and after stay bookable. Everything
-// here is pure -- `services/profile.ts` owns the database writes.
-// ---------------------------------------------------------------------------
-
-export interface ProviderBreak {
-  /** `0` = Sunday .. `6` = Saturday, in the shop's timezone. */
-  weekday: number;
-  /** Minutes since the shop's midnight (0..1440). */
-  startMinute: number;
-  endMinute: number;
-}
-
-export interface WorkingRange {
-  startMinute: number;
-  endMinute: number;
-}
-
-/** A break that is malformed, overlaps another, or sits outside the day's
- * own working hours. `details` names the offending value(s) -- never a raw
- * error at the HTTP boundary. */
-export class InvalidBreaksError extends Error {
-  readonly details: Record<string, unknown>;
-  constructor(details: Record<string, unknown>) {
-    super("One or more breaks are invalid.");
-    this.name = "InvalidBreaksError";
-    this.details = details;
-  }
-}
-
-const MINUTES_PER_DAY = 24 * 60;
-
-/** Validates the request shape and returns normalized, sorted breaks.
- * Rejects an out-of-range weekday/minute, an empty or inverted window, and
- * two breaks that overlap on the same weekday. */
-export function validateBreaks(input: unknown): ProviderBreak[] {
-  if (!Array.isArray(input)) {
-    throw new InvalidBreaksError({ breaks: "Breaks must be an array." });
-  }
-
-  const breaks: ProviderBreak[] = input.map((raw, index) => {
-    const value = (raw ?? {}) as Partial<Record<keyof ProviderBreak, unknown>>;
-    const weekday = value.weekday;
-    const startMinute = value.startMinute;
-    const endMinute = value.endMinute;
-    if (typeof weekday !== "number" || !Number.isInteger(weekday) || weekday < 0 || weekday > 6) {
-      throw new InvalidBreaksError({ [`breaks.${index}.weekday`]: "Weekday must be 0 (Sunday) through 6 (Saturday)." });
-    }
-    if (
-      typeof startMinute !== "number" ||
-      !Number.isInteger(startMinute) ||
-      startMinute < 0 ||
-      startMinute >= MINUTES_PER_DAY
-    ) {
-      throw new InvalidBreaksError({ [`breaks.${index}.startMinute`]: "Break start must be a minute of the day." });
-    }
-    if (
-      typeof endMinute !== "number" ||
-      !Number.isInteger(endMinute) ||
-      endMinute <= 0 ||
-      endMinute > MINUTES_PER_DAY
-    ) {
-      throw new InvalidBreaksError({ [`breaks.${index}.endMinute`]: "Break end must be a minute of the day." });
-    }
-    if (endMinute <= startMinute) {
-      throw new InvalidBreaksError({ [`breaks.${index}`]: "A break must end after it starts." });
-    }
-    return { weekday, startMinute, endMinute };
-  });
-
-  const sorted = [...breaks].sort(
-    (a, b) => a.weekday - b.weekday || a.startMinute - b.startMinute || a.endMinute - b.endMinute,
-  );
-  for (let i = 1; i < sorted.length; i += 1) {
-    const previous = sorted[i - 1]!;
-    const current = sorted[i]!;
-    if (previous.weekday === current.weekday && current.startMinute < previous.endMinute) {
-      throw new InvalidBreaksError({ overlapping: [previous, current] });
-    }
-  }
-  return sorted;
-}
-
-/** The working range each weekday's own future slots imply -- earliest slot
- * start through the latest slot's end (its start plus one session), in the
- * shop's timezone. Weekdays with no slots have no entry. */
-export function workingRangesForSlots(
-  slots: number[],
-  sessionLengthMinutes: number,
-  timeZone: string,
-): Map<number, WorkingRange> {
-  const ranges = new Map<number, WorkingRange>();
-  for (const startsAt of slots) {
-    const clock = zonedClock(startsAt, timeZone);
-    const endMinute = clock.minuteOfDay + sessionLengthMinutes;
-    const existing = ranges.get(clock.weekday);
-    if (!existing) {
-      ranges.set(clock.weekday, { startMinute: clock.minuteOfDay, endMinute });
-    } else {
-      existing.startMinute = Math.min(existing.startMinute, clock.minuteOfDay);
-      existing.endMinute = Math.max(existing.endMinute, endMinute);
-    }
-  }
-  return ranges;
-}
-
-/** Rejects a break that starts before the day's range or ends after it. A
- * weekday with no saved slots has no range to compare against, so its break
- * is accepted as-is. */
-export function assertBreaksWithinRanges(breaks: ProviderBreak[], ranges: Map<number, WorkingRange>): void {
-  for (const providerBreak of breaks) {
-    const range = ranges.get(providerBreak.weekday);
-    if (!range) {
-      continue;
-    }
-    if (providerBreak.startMinute < range.startMinute || providerBreak.endMinute > range.endMinute) {
-      throw new InvalidBreaksError({
-        range: `A break on weekday ${providerBreak.weekday} must start and end inside that day's working hours.`,
-      });
-    }
-  }
-}
-
-/** `true` when a slot's own start falls inside one of `breaks` on its
- * weekday (in the shop's timezone). */
-export function isSlotInsideBreak(startsAt: number, timeZone: string, breaks: ProviderBreak[]): boolean {
-  if (breaks.length === 0) {
-    return false;
-  }
-  const clock = zonedClock(startsAt, timeZone);
-  return breaks.some(
-    (providerBreak) =>
-      providerBreak.weekday === clock.weekday &&
-      clock.minuteOfDay >= providerBreak.startMinute &&
-      clock.minuteOfDay < providerBreak.endMinute,
-  );
-}
-
-/** Every slot outside every break -- what a save actually stores. */
-export function filterSlotsOutsideBreaks(slots: number[], timeZone: string, breaks: ProviderBreak[]): number[] {
-  if (breaks.length === 0) {
-    return slots;
-  }
-  return slots.filter((startsAt) => !isSlotInsideBreak(startsAt, timeZone, breaks));
-}
-
-// ---------------------------------------------------------------------------
-// Closing a whole date and moving a locked booking: a shop that will not
-// work on a given day must not leave a client's unpaid hold sitting on that
-// day's slot, and a locked booking may move inside its free-cancellation
-// window without creating a second escrow.
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Rescheduling & Date Closure Resolution
@@ -865,7 +584,6 @@ export function filterSlotsOutsideBreaks(slots: number[], timeZone: string, brea
  * `releaseUnpaidHoldsForProviderDate` and `db/availabilitySlots.ts`'s
  * `closeSlotsInRange`.
  */
-
 
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DAY_SECONDS = 24 * 60 * 60;
@@ -924,10 +642,15 @@ export interface CloseProviderDateView {
 
 /**
  * Turns a local `YYYY-MM-DD` plus the browser's offset into the UTC epoch
- * window `[start, end)`. Offset sign matches `getTimezoneOffset`: it is UTC
+ * window`[start, end)`. Offset sign matches `getTimezoneOffset`: it is UTC
  * minus local, so local midnight is `Date.UTC(...) + offset * 60_000`.
+ * Throws {@link InvalidCloseDateError} for a malformed or impossible date,
+ * or a non-integer/out-of-range offset -- never a raw `Date` NaN.
  */
-export function localDateRange(date: string, tzOffsetMinutes = 0): { rangeStart: number; rangeEnd: number } {
+export function localDateRange(
+  date: string,
+  tzOffsetMinutes = 0,
+): { rangeStart: number; rangeEnd: number } {
   const match = DATE_PATTERN.exec(date);
   if (!match) {
     throw new InvalidCloseDateError({ date: "Use a calendar date in YYYY-MM-DD form." });
@@ -955,7 +678,17 @@ export function localDateRange(date: string, tzOffsetMinutes = 0): { rangeStart:
  * `POST /bookings/:id/reschedule`: moves the caller's own locked booking to
  * another open slot of the same shop, inside the booking's free-cancellation
  * window. Only `slot_id` and `cancel_deadline` are written -- the escrow
- * contract id, deposit amounts, client and provider are untouched.
+ * contract id, deposit amounts, client and provider are untouched, so the
+ * deposit keeps sitting in the same contract and no second escrow is
+ * created. The old slot simply stops being booked (it becomes available);
+ * the new slot becomes this booking's slot.
+ *
+ * The target is looked up by this booking's own `provider_profile_id`, so a
+ * different shop's slot can never match, and both slots share the one
+ * `sessionLengthMinutes` that belongs to that shop -- the duration is
+ * therefore the same by construction. A slot taken between the caller's
+ * click and this write makes the atomic DB move return `false`, which is
+ * surfaced as {@link SlotUnavailableError}; nothing is overwritten.
  */
 export async function rescheduleLockedBooking(
   db: Db,
@@ -1005,7 +738,8 @@ export async function rescheduleLockedBooking(
  * provider profile and closes one date, or every date from `date` through
  * `endDate` inclusive (at most 31). Releases those dates' active unpaid holds (recording
  * `shop-closed-date` on them so their clients see why), then removes that
- * date's future open slots. Other dates are untouched.
+ * date's future open slots. Other dates are untouched. Idempotent: closing
+ * an already-closed or hold-free date succeeds and reports zero releases.
  */
 export async function closeProviderDate(
   db: Db,
