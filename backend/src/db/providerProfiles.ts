@@ -211,6 +211,8 @@ export interface ProviderRulesValues {
   minimumNoticeMinutes?: number;
   maxBookingDaysAhead?: number | null;
   bufferMinutes: number;
+  /** Issue #151: reminder timing ("day-before" or "same-morning"). */
+  reminderTiming?: "day-before" | "same-morning";
 }
 
 /** `services/profile.ts`'s `updateProviderRules` write path -- the one
@@ -357,6 +359,9 @@ export async function updateProviderProfileRules(db: Db, id: string, values: Pro
   if (values.bufferMinutes !== undefined) {
     updateFields.bufferMinutes = values.bufferMinutes;
   }
+  if (values.reminderTiming !== undefined) {
+    updateFields.reminderTiming = values.reminderTiming;
+  }
   const result = await db
     .update(providerProfiles)
     .set(updateFields)
@@ -366,47 +371,11 @@ export async function updateProviderProfileRules(db: Db, id: string, values: Pro
   }
 }
 
-/** Issue #62: the shop's own pause on new bookings. */
-export async function setProviderProfileBookingsPaused(db: Db, id: string, bookingsPaused: boolean): Promise<void> {
-  const result = await db.update(providerProfiles).set({ bookingsPaused }).where(eq(providerProfiles.id, id));
-  if (result.changes === 0) {
-    throw new TypeError(`No provider profile exists with id "${id}"`);
-  }
-}
-
-export interface ProviderProfileSuspension {
-  /** UTC epoch seconds, like every timestamp column in the schema. */
-  suspendedAt: number;
-  reason: string;
-}
-
-/** Admin suspension's one write. Passing `null` clears both columns
- * (unsuspend); passing a suspension writes the latest reason over whatever
- * was there before, so suspending twice keeps only the newest reason. The
- * profile stays approved either way, so it comes back to discovery on
- * unsuspend without a second admin approval. */
-export async function setProviderProfileSuspension(
-  db: Db,
-  id: string,
-  suspension: ProviderProfileSuspension | null,
-): Promise<void> {
-  const result = await db
-    .update(providerProfiles)
-    .set({
-      suspendedAt: suspension?.suspendedAt ?? null,
-      suspensionReason: suspension?.reason ?? null,
-    })
-    .where(eq(providerProfiles.id, id));
-  if (result.changes === 0) {
-    throw new TypeError(`No provider profile exists with id "${id}"`);
-  }
-}
-
-/** Issue #64: writes the shop's own IANA timezone. Only ever changes the
- * label a slot is rendered with -- the stored `starts_at` instants are not
- * touched. */
-export async function updateProviderProfileTimezone(db: Db, id: string, timezone: string): Promise<void> {
-  const result = await db.update(providerProfiles).set({ timezone }).where(eq(providerProfiles.id, id));
+/** Issues #146-#148: replaces the shop's intake questions (a JSON array of
+ * `{ id, label, required }`). Bookings already held keep their own copy of
+ * the questions they were asked -- this never rewrites them. */
+export async function setProviderProfileIntakeQuestions(db: Db, id: string, intakeQuestionsJson: string): Promise<void> {
+  const result = await db.update(providerProfiles).set({ intakeQuestions: intakeQuestionsJson }).where(eq(providerProfiles.id, id));
   if (result.changes === 0) {
     throw new TypeError(`No provider profile exists with id "${id}"`);
   }

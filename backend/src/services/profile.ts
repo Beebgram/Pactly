@@ -13,6 +13,7 @@
  */
 import { randomUUID } from "node:crypto";
 
+import { listBookingRowsForProvider } from "../db/bookings.js";
 import {
   countApprovedProvidersByCategory,
   getProviderProfileById,
@@ -23,7 +24,6 @@ import {
   setProviderProfileBookingsPaused,
   setProviderProfileSuspension,
   updateProviderProfileRules,
-  updateProviderProfileTimezone,
   updateProviderProfileText as persistProviderProfileText,
   updateProviderProfileTimezone,
   type ProviderProfileRow,
@@ -34,10 +34,7 @@ import {
   replaceFutureSlots,
   type AvailabilitySlotRow,
 } from "../db/availabilitySlots.js";
-import { listProviderBreaks, replaceProviderBreaks, type ProviderBreak } from "../db/providerBreaks.js";
 import { type ReviewView } from "../db/reviews.js";
-import { isValidTimeZone } from "./timezone.js";
-import { buildPublicHours, type PublicDayHours } from "./publicHours.js";
 import { getCategoryById, getCategoryBySlug, listCategories, listVisibleCategories, type CategoryRow } from "../db/categories.js";
 import type { Db } from "../db/client.js";
 import {
@@ -49,11 +46,10 @@ import {
   workingRangesForSlots,
   type ProviderBreak,
 } from "./availability.js";
-import { listProviderBreaks, replaceProviderBreaks } from "../db/providerBreaks.js";
-import { buildPublicHours, type PublicDayHours } from "./publicHours.js";
-import { isValidTimeZone } from "./timezone.js";
-} from "./availability.js";
 import { isWithinBookingWindow } from "./bookingWindow.js";
+import { type PublicDayHours, buildPublicHours } from "./publicHours.js";
+import { isValidTimeZone } from "./timezone.js";
+import { listProviderBreaks, replaceProviderBreaks } from "../db/providerBreaks.js";
 
 /** Pactly's only supported asset for now (matches `services/booking.ts`'s
  * own `DEPOSIT_ASSET_SYMBOL`). Every amount this module returns is shaped
@@ -233,6 +229,8 @@ export interface ProviderRulesInput {
   maxBookingDaysAhead?: number | null;
   /** Minutes kept free after a locked booking (0-120). Omitted means 0. */
   bufferMinutes?: number;
+  /** Issue #151: "day-before" or "same-morning". Default is "day-before". */
+  reminderTiming?: "day-before" | "same-morning";
 }
 
 export interface IntakeAnswerInput {
@@ -317,6 +315,13 @@ export function validateProviderRules(input: ProviderRulesInput): Record<string,
     bufferMinutes > MAX_BUFFER_MINUTES
   ) {
     details.bufferMinutes = `Buffer must be a whole number of minutes between ${MIN_BUFFER_MINUTES} and ${MAX_BUFFER_MINUTES}.`;
+  }
+
+  // Issue #151: validate reminder timing choice
+  if (input.reminderTiming !== undefined) {
+    if (input.reminderTiming !== "day-before" && input.reminderTiming !== "same-morning") {
+      details.reminderTiming = 'Reminder timing must be "day-before" or "same-morning".';
+    }
   }
 
   // Only checked once the two inputs it depends on are themselves valid --
@@ -477,6 +482,8 @@ export interface ProviderProfileView {
   minimumNoticeMinutes: number;
   maxBookingDaysAhead: number | null;
   bufferMinutes: number;
+  /** Issue #151: "day-before" or "same-morning". Default is "day-before". */
+  reminderTiming: "day-before" | "same-morning";
   verifiedSessionCount: number;
   /** Issue #2: the provider's own cancellation count, shown beside the
    * verified-session line. An honest zero, never hidden. */
@@ -499,6 +506,8 @@ export interface ProviderProfileView {
    * view (`GET /me/provider`), omitted from the public profile, which only
    * ever sees the effect of them (those slots are simply not offered). */
   breaks?: ProviderBreak[];
+  /** Issue #3: verified reviews, newest first (the db layer's own order). */
+  reviews: ReviewView[];
 }
 
 /** The one place a `ProviderProfileRow` becomes an HTTP response -- shared
@@ -538,6 +547,7 @@ export function buildProviderProfileView(
     minimumNoticeMinutes: profile.minimumNoticeMinutes,
     maxBookingDaysAhead: profile.maxBookingDaysAhead,
     bufferMinutes: profile.bufferMinutes,
+    reminderTiming: (profile.reminderTiming as "day-before" | "same-morning") ?? "day-before",
     verifiedSessionCount: profile.verifiedSessionCount,
     providerCancellationCount: profile.providerCancellationCount,
     isApproved: profile.isApproved,
@@ -548,6 +558,7 @@ export function buildProviderProfileView(
     isSuspended: profile.suspendedAt !== null,
     suspensionReason: profile.suspensionReason ?? null,
     slots: slots.map((slot) => (typeof slot === "number" ? slot : slot.startsAt)),
+    reviews,
   };
 }
 
@@ -617,7 +628,8 @@ export async function getPublicProviderProfile(
   visibleStarts = visibleStarts.filter((startsAt) =>
     isWithinBookingWindow(startsAt, now, profile.maxBookingDaysAhead),
   );
-  return buildProviderProfileView(profile, category, visibleStarts);
+  const reviewRows = await listReviewsForProvider(db, profile.id);
+  return buildProviderProfileView(profile, category, visibleStarts, reviewRows.map(toReviewView));
 }
 
 /** `GET /me/provider`: the caller's own profile, including while
@@ -661,6 +673,7 @@ export async function updateProviderRules(
     cancellationWindowHours: input.cancellationWindowHours,
     maxBookingDaysAhead: input.maxBookingDaysAhead,
     bufferMinutes: input.bufferMinutes ?? 0,
+    reminderTiming: input.reminderTiming,
   });
   return getOwnProviderProfile(db, walletAddress);
 }
@@ -1257,11 +1270,6 @@ export async function listDiscoverProviders(
     now,
     CARD_EARLIEST_SLOTS_LIMIT,
   );
-  const weeklyPatternSlotsByProvider = await listWeeklyPatternSlotsByProvider(
-    db,
-    profiles.map((profile) => profile.id),
-    now,
-  );
   for (const profile of profiles) {
     if (profile.bookingsPaused) {
       earliestSlotsByProvider.set(profile.id, []);
@@ -1510,4 +1518,45 @@ export async function suggestDiscoverQueries(db: Db, rawQuery: string): Promise<
   );
 
   return [...categorySuggestions, ...serviceSuggestions, ...providerSuggestions].slice(0, MAX_SUGGESTIONS);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #164: the bookings behind a shop's verified-session count.
+// ---------------------------------------------------------------------------
+
+export interface VerifiedSessionBookingView {
+  id: string;
+  slotStartsAt: number | null;
+  deposit: { amount: string; asset: string };
+}
+
+export interface VerifiedSessionsView {
+  /** Always exactly `bookings.length` -- the count and the list agree. */
+  count: number;
+  bookings: VerifiedSessionBookingView[];
+}
+
+/** `GET /me/provider/verified-sessions`: only the caller's own *released*
+ * bookings are in the list -- a returned (`refunded`) or disputed booking
+ * was never a completed session and is never counted. Resolving the shop
+ * from the caller's wallet is the ownership check: another shop's wallet
+ * has no profile here and gets `NotAProviderError`, never that shop's rows. */
+export async function listVerifiedSessionBookings(
+  db: Db,
+  walletAddress: string,
+): Promise<VerifiedSessionsView> {
+  const profile = await getProviderProfileByWallet(db, walletAddress);
+  if (!profile) {
+    throw new NotAProviderError();
+  }
+  const rows = await listBookingRowsForProvider(db, profile.id);
+  const bookings = rows
+    .filter(({ booking }) => booking.escrowState === "released")
+    .sort((a, b) => (b.slotStartsAt ?? 0) - (a.slotStartsAt ?? 0))
+    .map(({ booking, slotStartsAt }) => ({
+      id: booking.id,
+      slotStartsAt,
+      deposit: { amount: booking.depositAmount, asset: ASSET },
+    }));
+  return { count: bookings.length, bookings };
 }

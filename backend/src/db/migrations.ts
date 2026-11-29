@@ -267,12 +267,6 @@ const STATEMENTS: readonly string[] = [
     created_at INTEGER NOT NULL,
     UNIQUE (provider_profile_id, client_wallet_address, date)
   )`,
-  `CREATE TABLE IF NOT EXISTS escrow_contract_deployments (
-    booking_id TEXT NOT NULL REFERENCES bookings(id),
-    contract_id TEXT NOT NULL,
-    deployed_at INTEGER NOT NULL,
-    PRIMARY KEY (booking_id, contract_id)
-  )`,
   `CREATE TABLE IF NOT EXISTS escrow_events (
     id TEXT PRIMARY KEY,
     booking_id TEXT NOT NULL REFERENCES bookings(id),
@@ -537,37 +531,56 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "categories", "visible")) {
     sqlite.exec(`ALTER TABLE categories ADD COLUMN visible INTEGER NOT NULL DEFAULT 1`);
   }
-  // Appointment buffer: minutes kept free after a locked booking before
-  // another slot is offered. Default 0 keeps adjacent slots (existing rows).
-  if (!hasColumn(sqlite, "provider_profiles", "buffer_minutes")) {
-    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN buffer_minutes INTEGER NOT NULL DEFAULT 0`);
+  // Issues #146-#148: the shop's intake questions and each booking's own
+  // copy of them with the client's answers.
+  if (!hasColumn(sqlite, "provider_profiles", "intake_questions")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN intake_questions TEXT NOT NULL DEFAULT '[]'`);
   }
-  // Issue #31: one event row per party per booking-level action.
-  sqlite.exec(`
-    CREATE TABLE IF NOT EXISTS escrow_events (
-      id TEXT PRIMARY KEY,
-      booking_id TEXT NOT NULL REFERENCES bookings(id),
-      wallet_address TEXT NOT NULL,
-      type TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    )
-  `);
-  // Issue #7: every escrow contract id a deploy ever returned for a booking.
-  sqlite.exec(`
-    CREATE TABLE IF NOT EXISTS escrow_contract_deployments (
-      booking_id TEXT NOT NULL,
-      contract_id TEXT NOT NULL,
-      deployed_at INTEGER NOT NULL,
-      PRIMARY KEY (booking_id, contract_id)
-    )
-  `);
+  if (!hasColumn(sqlite, "bookings", "intake_answers")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN intake_answers TEXT NOT NULL DEFAULT '[]'`);
+  }
+  // Issue #149: a recorded in-person balance and its one correction.
+  if (!hasColumn(sqlite, "bookings", "in_person_balance_amount")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN in_person_balance_amount TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "in_person_balance_previous_amount")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN in_person_balance_previous_amount TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "in_person_balance_corrected_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN in_person_balance_corrected_at INTEGER`);
+  }
+  // Story 3.8: the client's private note on a booking.
+  if (!hasColumn(sqlite, "bookings", "note")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN note TEXT`);
+  }
+  // Issue #2: once-only markers for the two trust counters. A database
+  // created before this story has existing bookings, so both are nullable
+  // and stay null until their own event is first observed.
   if (!hasColumn(sqlite, "bookings", "verified_session_counted_at")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN verified_session_counted_at INTEGER`);
   }
   if (!hasColumn(sqlite, "bookings", "provider_cancellation_counted_at")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN provider_cancellation_counted_at INTEGER`);
   }
+  // Appointment buffer: minutes kept free after a locked booking before
+  // another slot is offered. Default 0 keeps adjacent slots (existing rows).
+  if (!hasColumn(sqlite, "provider_profiles", "buffer_minutes")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN buffer_minutes INTEGER NOT NULL DEFAULT 0`);
+  }
+  // Admin-only note on a provider application -- nullable, never shown to
+  // the applicant.
+  if (!hasColumn(sqlite, "provider_applications", "admin_note")) {
+    sqlite.exec(`ALTER TABLE provider_applications ADD COLUMN admin_note TEXT`);
+  }
   if (!hasColumn(sqlite, "bookings", "note")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN note TEXT`);
+  }
+  // Issue #151: shop choice of reminder timing.
+  if (!hasColumn(sqlite, "provider_profiles", "reminder_timing")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN reminder_timing TEXT NOT NULL DEFAULT 'day-before'`);
+  }
+  // Issue #152: a client's own silence of the reminder on one booking.
+  if (!hasColumn(sqlite, "bookings", "client_reminder_silenced")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN client_reminder_silenced INTEGER NOT NULL DEFAULT 0`);
   }
 }

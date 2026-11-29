@@ -7,15 +7,14 @@
 import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-
 import { Keypair } from "@stellar/stellar-sdk";
 
 import {
+  filterSlotsOutsideAppointmentBuffer,
+  isSlotInsideBufferAfterLocked,
   validateWeeklyRanges,
   formatOverlapErrors,
   WeeklyRangeOverlapError,
-  filterSlotsOutsideAppointmentBuffer,
-  isSlotInsideBufferAfterLocked,
   type WeeklyTimeRange,
   type OverlapError,
 } from "../src/services/availability.js";
