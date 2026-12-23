@@ -17,7 +17,7 @@ pub mod storage;
 pub mod types;
 
 pub use error::Error;
-pub use types::{Booking, BookingId, BookingState};
+pub use types::{Booking, BookingId, BookingState, MAX_REFUND_SHARE_BPS};
 
 use soroban_sdk::{contract, contractimpl, token::TokenClient, Address, Env};
 
@@ -89,8 +89,14 @@ impl EscrowContract {
     /// [`Error::InvalidAmount`] for a non-positive amount,
     /// [`Error::InvalidDeadline`] for a deadline already past or further out
     /// than a stored record's settleable lifetime, [`Error::InvalidParties`]
-    /// when the professional is the client or this contract, and
-    /// [`Error::BookingExists`] for an id already in use.
+    /// when the professional is the client or this contract,
+    /// [`Error::BookingExists`] for an id already in use, and
+    /// [`Error::InvalidRefundShare`] for a `late_refund_share_bps` above 10000.
+    ///
+    /// `late_refund_share_bps` (issue #351) is the share of the deposit, in
+    /// basis points, that returns to the client on a cancellation after
+    /// `cancel_deadline`. Zero keeps the old full forfeit; 10000 refunds in
+    /// full even after the deadline.
     pub fn create_booking(
         env: Env,
         booking_id: BookingId,
@@ -99,6 +105,7 @@ impl EscrowContract {
         token: Address,
         amount: i128,
         cancel_deadline: u64,
+        late_refund_share_bps: u32,
     ) -> Result<(), Error> {
         client.require_auth();
 
@@ -110,6 +117,10 @@ impl EscrowContract {
 
         if amount <= 0 {
             return Err(Error::InvalidAmount);
+        }
+
+        if late_refund_share_bps > MAX_REFUND_SHARE_BPS {
+            return Err(Error::InvalidRefundShare);
         }
 
         // A deadline in the past is rejected rather than treated as an instant
@@ -151,6 +162,7 @@ impl EscrowContract {
                 amount,
                 cancel_deadline,
                 state: BookingState::Locked,
+                late_refund_share_bps,
             },
         );
 
@@ -263,8 +275,15 @@ impl EscrowContract {
     ///   `forfeited` event is emitted — never `released`, which would count the
     ///   booking as a session the professional held.
     ///
-    /// No partial refund, no fee, no split: whichever side the clock picks
-    /// receives the whole stored amount.
+    /// Issue #351: after the deadline the booking's stored
+    /// `late_refund_share_bps` decides the split. A share of 0 forfeits the
+    /// whole deposit (the old behaviour, emitting `forfeited`); a share of
+    /// 10000 refunds the whole deposit (emitting `refunded`); any share in
+    /// between sends `floor(amount * share / 10000)` to the client and the
+    /// remainder to the professional in the same invocation, emitting
+    /// `forfeited` with both amounts. Rounding always favours the
+    /// professional, the same rule the off-chain policy uses, so the two
+    /// transfers always sum to the stored amount and no dust is left behind.
     ///
     /// [`Error::BookingNotFound`] for an unknown id, and [`Error::InvalidState`]
     /// for a booking already released or refunded.
@@ -282,8 +301,32 @@ impl EscrowContract {
             let amount = settle(&env, &booking_id, &mut booking, Payee::Client);
             events::Refunded { booking_id, amount }.publish(&env);
         } else {
-            let amount = settle(&env, &booking_id, &mut booking, Payee::Professional);
-            events::Forfeited { booking_id, amount }.publish(&env);
+            let share = booking.late_refund_share_bps;
+            if share == 0 {
+                let amount = settle(&env, &booking_id, &mut booking, Payee::Professional);
+                events::Forfeited {
+                    booking_id,
+                    client_amount: 0,
+                    provider_amount: amount,
+                }
+                .publish(&env);
+            } else if share >= MAX_REFUND_SHARE_BPS {
+                // A full late refund behaves exactly like an on-time
+                // cancellation: the client is made whole and the event is
+                // `refunded`.
+                let amount = settle(&env, &booking_id, &mut booking, Payee::Client);
+                events::Refunded { booking_id, amount }.publish(&env);
+            } else {
+                let client_amount = booking.amount * i128::from(share) / i128::from(MAX_REFUND_SHARE_BPS);
+                let provider_amount = booking.amount - client_amount;
+                settle_split(&env, &booking_id, &mut booking, client_amount, provider_amount);
+                events::Forfeited {
+                    booking_id,
+                    client_amount,
+                    provider_amount,
+                }
+                .publish(&env);
+            }
         }
 
         Ok(())
@@ -331,7 +374,12 @@ impl EscrowContract {
 
         let amount = settle(&env, &booking_id, &mut booking, Payee::Professional);
 
-        events::Forfeited { booking_id, amount }.publish(&env);
+        events::Forfeited {
+            booking_id,
+            client_amount: 0,
+            provider_amount: amount,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -379,6 +427,39 @@ fn settle(env: &Env, booking_id: &BookingId, booking: &mut Booking, payee: Payee
     storage::set_booking(env, booking_id, booking);
 
     booking.amount
+}
+
+/// Issue #351: move a locked booking's deposit to both sides in one
+/// invocation and record the resulting state.
+///
+/// The two transfers sum to the stored `amount` (the caller splits it with
+/// the remainder kept by the provider), so no dust stays in the contract. A
+/// transfer that traps rolls back the whole invocation, including the other
+/// transfer and the write. The record reads `Refunded` only when the provider
+/// receives nothing, otherwise `Released` — the same destination rule
+/// [`settle`] applies to a single payee.
+fn settle_split(
+    env: &Env,
+    booking_id: &BookingId,
+    booking: &mut Booking,
+    client_amount: i128,
+    provider_amount: i128,
+) {
+    let token = TokenClient::new(env, &booking.token);
+    let escrow = env.current_contract_address();
+    if client_amount > 0 {
+        token.transfer(&escrow, &booking.client, &client_amount);
+    }
+    if provider_amount > 0 {
+        token.transfer(&escrow, &booking.professional, &provider_amount);
+    }
+
+    booking.state = if provider_amount > 0 {
+        BookingState::Released
+    } else {
+        BookingState::Refunded
+    };
+    storage::set_booking(env, booking_id, booking);
 }
 
 #[cfg(test)]

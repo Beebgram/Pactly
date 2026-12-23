@@ -32,4 +32,7 @@ pub enum Error {
     /// A timing refusal, not an illegal state: the same call becomes legal once
     /// the booking's `cancel_deadline` has passed.
     TooEarly = 9,
+    /// Issue #351: the late-cancellation refund share is outside the accepted
+    /// range of 0 to 10000 basis points.
+    InvalidRefundShare = 10,
 }

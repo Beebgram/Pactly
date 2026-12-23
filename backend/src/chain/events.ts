@@ -1,8 +1,12 @@
 /**
  * Reads and decodes the escrow contract's money events off the Soroban RPC
  * `getEvents` method. This is the only module that knows the wire shape
- * `contracts/escrow/src/events.rs` promises -- topics `(name, booking_id)`,
- * data `amount` -- so `event-worker.ts` never touches an `ScVal`.
+ * `contracts/escrow/src/events.rs` promises. Event schema version 2 (issue
+ * #351): `locked`, `released`, `refunded` and `cancelled` carry the amount
+ * alone, while `forfeited` carries a map with `client_amount` and
+ * `provider_amount`. Older `forfeited` events carry the amount alone and are
+ * still decoded, for events already on chain before the upgrade.
+ * `event-worker.ts` never touches an `ScVal`.
  */
 import { rpc, scValToNative } from "@stellar/stellar-sdk";
 
@@ -27,7 +31,15 @@ export interface ChainEvent {
   ledger: number;
   bookingId: string;
   eventType: EventName;
+  /** The total deposit moved by this event. For a `forfeited` split this is
+   * `clientAmount + providerAmount`, so every existing consumer keeps one
+   * total to store. */
   amount: string;
+  /** Issue #351: set on a version-2 `forfeited` event, the two sides of the
+   * settlement, each an integer string. Absent on every other event and on a
+   * version-1 `forfeited` event. */
+  clientAmount?: string;
+  providerAmount?: string;
 }
 
 export interface FetchEventsResult {
@@ -54,14 +66,57 @@ export function decodeEvent(raw: rpc.Api.EventResponse): ChainEvent | undefined 
     return undefined;
   }
   const bookingIdBytes = scValToNative(raw.topic[1] as NonNullable<(typeof raw.topic)[1]>) as Uint8Array;
-  const amount = scValToNative(raw.value) as bigint;
+  const nativeValue = scValToNative(raw.value) as unknown;
+  const bookingId = Buffer.from(bookingIdBytes).toString("hex");
+
+  // Issue #351: a version-2 `forfeited` event carries both amounts as a map.
+  if (name === "forfeited") {
+    const split = readForfeitedSplit(nativeValue);
+    if (split) {
+      return {
+        id: raw.id,
+        ledger: raw.ledger,
+        bookingId,
+        eventType: name,
+        amount: (split.clientAmount + split.providerAmount).toString(),
+        clientAmount: split.clientAmount.toString(),
+        providerAmount: split.providerAmount.toString(),
+      };
+    }
+  }
+
+  if (typeof nativeValue !== "bigint") {
+    return undefined;
+  }
   return {
     id: raw.id,
     ledger: raw.ledger,
-    bookingId: Buffer.from(bookingIdBytes).toString("hex"),
+    bookingId,
     eventType: name,
-    amount: amount.toString(),
+    amount: nativeValue.toString(),
   };
+}
+
+/** Reads `{ client_amount, provider_amount }` out of a decoded map, whether
+ * `scValToNative` handed back a plain object or a `Map`. Returns `undefined`
+ * for a version-1 event, whose value is the amount alone. */
+function readForfeitedSplit(value: unknown): { clientAmount: bigint; providerAmount: bigint } | undefined {
+  let client: unknown;
+  let provider: unknown;
+  if (value instanceof Map) {
+    client = value.get("client_amount");
+    provider = value.get("provider_amount");
+  } else if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    client = record.client_amount;
+    provider = record.provider_amount;
+  } else {
+    return undefined;
+  }
+  if (typeof client !== "bigint" || typeof provider !== "bigint") {
+    return undefined;
+  }
+  return { clientAmount: client, providerAmount: provider };
 }
 
 /**

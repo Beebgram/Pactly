@@ -181,6 +181,19 @@ function scBookingId(bookingId: string) {
   return nativeToScVal(bookingIdToBytes(bookingId), { type: "bytes" });
 }
 
+/** Issue #351: the late-cancellation refund share, in basis points (0 to
+ * 10000). Validated before any network access, like every other argument. */
+const MAX_REFUND_SHARE_BPS = 10_000;
+
+function parseRefundShareBps(shareBps: number): bigint {
+  if (!Number.isInteger(shareBps) || shareBps < 0 || shareBps > MAX_REFUND_SHARE_BPS) {
+    throw new TypeError(
+      `lateRefundShareBps must be an integer between 0 and ${MAX_REFUND_SHARE_BPS}, got ${shareBps}`,
+    );
+  }
+  return BigInt(shareBps);
+}
+
 /** UTC epoch seconds -- a non-negative safe integer, same validate-before-use
  * pattern as {@link parseAmount} and {@link bookingIdToBytes}. Without this,
  * a non-finite `cancelDeadline` (e.g. `NaN`) would reach `BigInt()` inside
@@ -209,6 +222,10 @@ export interface CreateBookingArgs {
   amount: string;
   /** UTC epoch seconds. */
   cancelDeadline: number;
+  /** Issue #351: share of the deposit, in basis points (0 to 10000), refunded
+   * to the client on a cancellation after `cancelDeadline`. Passed from the
+   * booking's frozen cancellation policy. Zero keeps the full forfeit. */
+  lateRefundShareBps: number;
 }
 
 /** Locks a booking's deposit. Requires `signer` to be the client named in
@@ -226,6 +243,7 @@ export function createBooking(
     new Address(args.token).toScVal(),
     nativeToScVal(parseAmount(args.amount), { type: "i128" }),
     nativeToScVal(parseCancelDeadline(args.cancelDeadline), { type: "u64" }),
+    nativeToScVal(parseRefundShareBps(args.lateRefundShareBps), { type: "u32" }),
   ];
   return invoke("create_booking", scArgs, signer, overrides);
 }

@@ -11,7 +11,7 @@ import "./testConfigEnv.js";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { nativeToScVal, type rpc } from "@stellar/stellar-sdk";
+import { nativeToScVal, xdr, type rpc } from "@stellar/stellar-sdk";
 
 import { decodeEvent, realFetchEvents } from "../src/chain/events.js";
 import { ChainConfigError } from "../src/chain/errors.js";
@@ -93,4 +93,33 @@ test("realFetchEvents refuses before constructing the RPC server when ESCROW_CON
   } finally {
     config.escrowContractId = original;
   }
+});
+
+test("decodeEvent decodes a version-2 forfeited split into both amounts and their sum", () => {
+  const bookingIdHex = randomBytes(16).toString("hex");
+  const map = xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("client_amount"), val: nativeToScVal(250n, { type: "i128" }) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("provider_amount"), val: nativeToScVal(750n, { type: "i128" }) }),
+  ]);
+  const raw = {
+    id: "evt-split",
+    type: "contract" as const,
+    ledger: 99,
+    ledgerClosedAt: new Date(0).toISOString(),
+    transactionIndex: 1,
+    operationIndex: 0,
+    inSuccessfulContractCall: true,
+    txHash: "a".repeat(64),
+    topic: [
+      nativeToScVal("forfeited", { type: "symbol" }),
+      nativeToScVal(Uint8Array.from(Buffer.from(bookingIdHex, "hex")), { type: "bytes" }),
+    ],
+    value: map,
+  } as unknown as rpc.Api.EventResponse;
+
+  const decoded = decodeEvent(raw);
+  assert.equal(decoded?.eventType, "forfeited");
+  assert.equal(decoded?.amount, "1000");
+  assert.equal(decoded?.clientAmount, "250");
+  assert.equal(decoded?.providerAmount, "750");
 });

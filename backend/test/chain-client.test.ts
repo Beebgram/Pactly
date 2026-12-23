@@ -217,6 +217,7 @@ test("createBooking rejects a non-finite cancelDeadline with a typed error, befo
     token: fakeContractId(),
     amount: "1000000",
     cancelDeadline: Number.NaN,
+    lateRefundShareBps: 0,
   };
 
   await assert.rejects(
@@ -229,6 +230,28 @@ test("createBooking rejects a non-finite cancelDeadline with a typed error, befo
     (error: unknown) => {
       assert.ok(error instanceof TypeError);
       assert.match((error as Error).message, /cancelDeadline/);
+      return true;
+    },
+  );
+});
+
+test("createBooking rejects a lateRefundShareBps outside 0..10000 with a typed error, before any network access", async () => {
+  const signer = Keypair.random();
+  const base: CreateBookingArgs = {
+    bookingId: randomBookingId(),
+    professional: Keypair.random().publicKey(),
+    client: signer.publicKey(),
+    token: fakeContractId(),
+    amount: "1000000",
+    cancelDeadline: Math.floor(Date.now() / 1000) + 3600,
+    lateRefundShareBps: 10_001,
+  };
+
+  await assert.rejects(
+    async () => createBooking(base, signer, { contractId: fakeContractId(), ...unreachableStages() }),
+    (error: unknown) => {
+      assert.ok(error instanceof TypeError);
+      assert.match((error as Error).message, /lateRefundShareBps/);
       return true;
     },
   );
