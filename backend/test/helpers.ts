@@ -9,6 +9,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { openDatabase, closeDatabase, type OpenDatabaseResult } from "../src/db/client.js";
+export type { OpenDatabaseResult };
 import { availabilitySlots, categories, type BalanceState } from "../src/db/schema.js";
 import { insertProviderProfile } from "../src/db/providerProfiles.js";
 import { insertBooking, setAnchorDeposit } from "../src/db/bookings.js";
@@ -118,6 +119,7 @@ export interface SeedBookingOptions {
   balanceState?: BalanceState;
   cancelDeadline?: number;
   slotStartsAt?: number;
+  anchorDeposit?: string | "none";
 }
 
 /** 32 lowercase hex characters -- the same shape `chain/client.ts`'s

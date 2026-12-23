@@ -189,23 +189,6 @@ test("WeeklyRangeOverlapError carries overlap details", () => {
 });
 // Appointment buffer: slots that start inside the buffer after a locked
 // booking are not offered.
-import { Keypair } from "@stellar/stellar-sdk";
-
-import {
-  filterSlotsOutsideAppointmentBuffer,
-  isSlotInsideBufferAfterLocked,
-} from "../src/services/availability.js";
-import { getPublicProviderProfile, updateProviderRules } from "../src/services/profile.js";
-import { holdSlot } from "../src/services/booking.js";
-import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
-import { updateEscrowContractId, updateEscrowStateSync } from "../src/db/bookings.js";
-import { closeDatabase, openTestDatabase, seedProviderProfile } from "./helpers.js";
-
-const FAKE_USDC_DEPS = {
-  resolveUsdcAsset: async () => ({ contractId: "CUSDCFAKE00000000000000000000000000000000000000000" }),
-};
-
-
 test("filterSlotsOutsideAppointmentBuffer: 30 minute buffer removes the slot that starts 15 minutes after a locked booking", () => {
   const lockedStartsAt = 1_000_000;
   const sessionLengthMinutes = 60;

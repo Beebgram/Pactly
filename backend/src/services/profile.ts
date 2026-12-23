@@ -12,6 +12,7 @@
  * `auth/challenge.ts` already follow.
  */
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 
 import { listBookingRowsForProvider } from "../db/bookings.js";
 import {
@@ -29,6 +30,7 @@ import {
   type ProviderProfileRow,
 } from "../db/providerProfiles.js";
 import {
+  closeSlotsInRange,
   listFutureSlots,
   listWeeklyPatternSlotsByProvider,
   replaceFutureSlots,
@@ -37,6 +39,7 @@ import {
 import { listReviewsForProvider, toReviewView, type ReviewView } from "../db/reviews.js";
 import { getCategoryById, getCategoryBySlug, listCategories, listVisibleCategories, type CategoryRow } from "../db/categories.js";
 import type { Db } from "../db/client.js";
+import { providerProfiles } from "../db/schema.js";
 import {
   assertBreaksWithinRanges,
   filterSlotsOutsideBreaks,
@@ -236,6 +239,7 @@ export interface ProviderRulesInput {
 export interface IntakeAnswerInput {
   questionId: string;
   answer: string | null;
+  isOptional?: boolean;
 }
 
 export interface UpdateProviderIntakeInput {
@@ -829,7 +833,7 @@ export async function setProviderBreaks(
   await replaceFutureSlots(
     db,
     profile.id,
-    filterSlotsOutsideBreaks(validatedBreaks, futureSlots.map((slot) => slot.startsAt), profile.timezone),
+    filterSlotsOutsideBreaks(futureSlots.map((slot) => slot.startsAt), profile.timezone, validatedBreaks),
     now,
   );
   return getOwnProviderProfile(db, walletAddress, now);
@@ -873,13 +877,14 @@ export interface UpdateProviderAvailabilityInput {
 export async function updateProviderAvailability(
   db: Db,
   walletAddress: string,
-  input: UpdateProviderAvailabilityInput,
+  rawInput: UpdateProviderAvailabilityInput | number[],
   now: number = Math.floor(Date.now() / 1000),
 ): Promise<ProviderProfileView> {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {
     throw new NotAProviderError();
   }
+  const input: UpdateProviderAvailabilityInput = Array.isArray(rawInput) ? { slots: rawInput } : rawInput;
   const { slots, weekday } = input;
   // When a specific weekday is given, only modify slots that fall on that
   // weekday; all other weekdays remain untouched.
@@ -899,9 +904,9 @@ export async function updateProviderAvailability(
     });
     // Validate that the weekday slots don't overlap with existing slots on the same day.
     const existingWeekdaySlots = await listFutureSlots(db, profile.id, { now });
-    const existingWeekday = existingWeekdaySlots.filter((slot) => {
-      return slot >= weekStart && slot < weekEnd;
-    });
+    const existingWeekday = existingWeekdaySlots
+      .map((slot) => slot.startsAt)
+      .filter((startsAt) => startsAt >= weekStart && startsAt < weekEnd);
     // Merge: keep existing slots, add new ones, reject overlaps.
     const allSlots = [...new Set([...existingWeekday, ...weekdaySlots])].sort((a, b) => a - b);
     // Check for overlaps within the new slots against each other and existing.
@@ -909,8 +914,10 @@ export async function updateProviderAvailability(
     const sorted = [...allSlots];
     const overlapping: number[] = [];
     for (let i = 1; i < sorted.length; i += 1) {
-      if (sorted[i] - sorted[i - 1] < sessionSeconds) {
-        overlapping.push(sorted[i]);
+      const current = sorted[i]!;
+      const previous = sorted[i - 1]!;
+      if (current - previous < sessionSeconds) {
+        overlapping.push(current);
       }
     }
     if (overlapping.length > 0) {
@@ -921,8 +928,7 @@ export async function updateProviderAvailability(
     }
     // Replace only the slots for this weekday, preserving all other weekdays.
     // Remove existing slots for this weekday, then add the new ones.
-    const weekRange = [weekStart, weekEnd];
-    await closeSlotsInRange(db, profile.id, weekRange[0], weekRange[1], now);
+    await closeSlotsInRange(db, profile.id, weekStart, weekEnd, now);
     await replaceFutureSlots(db, profile.id, weekdaySlots, now);
   } else {
     // No weekday specified: replace all future slots as before.
@@ -951,9 +957,9 @@ export interface ProviderProfileTextInput {
   /** "How to find the shop" -- free text, no geocoding. */
   location: string;
   /** Issue #128: notice text shown on public profile and booking page */
-  noticeText: string;
+  noticeText?: string;
   /** Issue #128: epoch seconds after which the notice is no longer shown */
-  noticeEndDate: number;
+  noticeEndDate?: number | null;
 }
 
 const MIN_PROFILE_SESSION_LENGTH_MINUTES = 15;
@@ -970,10 +976,14 @@ export function validateProviderProfileText(input: ProviderProfileTextInput): Re
   if (typeof input.bio !== "string" || input.bio.trim() === "") {
     details.bio = "Description is required.";
   }
-  if (typeof input.noticeText !== "string") {
+  if (input.noticeText !== undefined && typeof input.noticeText !== "string") {
     details.noticeText = "Notice text must be a string.";
   }
-  if (typeof input.noticeEndDate !== "number" || isNaN(input.noticeEndDate)) {
+  if (
+    input.noticeEndDate !== undefined &&
+    input.noticeEndDate !== null &&
+    (typeof input.noticeEndDate !== "number" || Number.isNaN(input.noticeEndDate))
+  ) {
     details.noticeEndDate = "Notice end date must be a number.";
   }
   if (
@@ -1027,8 +1037,8 @@ export async function updateProviderProfile(
     languages: JSON.stringify([...new Set(input.languages.map((language) => language.trim()))]),
     sessionLengthMinutes: input.sessionLengthMinutes,
     location: input.location.trim(),
-    noticeText: input.noticeText.trim(),
-    noticeEndDate: input.noticeEndDate,
+    noticeText: (input.noticeText ?? "").trim(),
+    noticeEndDate: input.noticeEndDate ?? null,
   });
   return getOwnProviderProfile(db, walletAddress, now);
 }

@@ -128,12 +128,6 @@ export const providerProfiles = sqliteTable("provider_profiles", {
    * shop as not taking bookings and `holdSlot` refuses a new hold; existing
    * bookings, locks, releases and disputes are untouched. */
   bookingsPaused: integer("bookings_paused", { mode: "boolean" }).notNull().default(false),
-  /** An admin suspension (not the shop's own pause). Non-null while the
-   * shop is suspended: it is hidden from discovery and search and cannot
-   * take new bookings. Clearing both puts the shop back into discovery
-   * with no re-approval. Existing bookings are never touched. */
-  suspendedAt: integer("suspended_at"),
-  suspensionReason: text("suspension_reason"),
   /** Issue #128: notice text shown on public profile and booking page
    * until `noticeEndDate`. Non-null means the notice is active. */
   noticeText: text("notice_text").notNull().default(''),
@@ -151,13 +145,6 @@ export const providerProfiles = sqliteTable("provider_profiles", {
    * A client cancelling, a refund, or a dispute with any other reason never
    * touches it. */
   providerCancellationCount: integer("provider_cancellation_count").notNull().default(0),
-  /**
-   * Admin suspension of a shop: `suspendedAt` hides it from discovery and
-   * booking until cleared; `suspensionReason` is the latest reason an admin
-   * gave. Once cleared, the shop returns without a second approval.
-   */
-  suspendedAt: integer("suspended_at"),
-  suspensionReason: text("suspension_reason"),
   createdAt: integer("created_at").notNull(),
 }, (table) => [
   // Issue #261: discover reads approved, unsuspended shops only -- a

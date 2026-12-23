@@ -207,7 +207,7 @@ export interface VerifiedPactlyJwt {
 function isJwtExpiredError(error: Error): boolean {
   return (
     error.name === "JWTExpired" ||
-    error.code === "ERR_JWT_EXPIRED" ||
+    (error as Error & { code?: string }).code === "ERR_JWT_EXPIRED" ||
     /expired/i.test(error.message)
   );
 }

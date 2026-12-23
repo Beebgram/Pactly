@@ -283,7 +283,8 @@ export async function requirePactlyAuth(c: Context<{ Variables: Variables }>, ne
     if (error instanceof PactlyJwtError) {
       // Check if this was specifically an expired token
       const cause = (error as Error).cause as Error | undefined;
-      const isExpired = cause && (cause.name === "JWTExpired" || cause.code === "ERR_JWT_EXPIRED");
+      const causeCode = (cause as (Error & { code?: string }) | undefined)?.code;
+      const isExpired = cause && (cause.name === "JWTExpired" || causeCode === "ERR_JWT_EXPIRED");
       
       if (isExpired) {
         return c.json({ code: "session_expired", message: "Session expired. Confirm again to continue." }, 401);
@@ -1087,10 +1088,12 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
         title: text(body?.title),
         bio: text(body?.bio),
         languages: Array.isArray(body?.languages)
-          ? body.languages.filter((l): l is string => typeof l === "string")
+          ? body.languages.filter((l: unknown): l is string => typeof l === "string")
           : [],
         sessionLengthMinutes: int(body?.sessionLengthMinutes),
         location: text(body?.location),
+        noticeText: body?.noticeText === undefined ? undefined : text(body.noticeText),
+        noticeEndDate: body?.noticeEndDate === undefined ? undefined : body.noticeEndDate === null ? null : int(body.noticeEndDate),
       });
       return c.json(profile);
     } catch (error) {
