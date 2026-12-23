@@ -12,10 +12,14 @@
 //! `released` alone and a provider's cancellation count on `cancelled` alone,
 //! so a consumer that collapsed them would count a no-show as a held session.
 //!
-//! Money event wire shape, fixed for all of them: topics are `(name, booking_id)` and the
-//! data is the amount alone. The booking id sits in the topics so a consumer
-//! can index or subscribe by booking; professional, client and token stay off
-//! the payload because the backend already holds them in its own hold record.
+//! Wire shape: topics are `(name, booking_id)`. Data is the amount alone for
+//! `locked`, `released`, `refunded` and `cancelled`. Issue #351 bumped the
+//! event schema to version 2 so `forfeited` carries both sides of a split
+//! settlement: data is a map with `client_amount` and `provider_amount`, and
+//! the two always sum to the booking's stored amount, so an indexer needs no
+//! storage read. The booking id sits in the topics so a consumer can index or
+//! subscribe by booking; professional, client and token stay off the payload
+//! because the backend already holds them in its own hold record.
 //!
 //! The events are declared with `#[contractevent]` rather than a raw
 //! `env.events().publish(..)` call, which soroban-sdk 27 deprecates. The bytes
@@ -57,6 +61,11 @@ pub struct PauseChanged {
     pub admin: Address,
     pub paused: bool,
 }
+
+/// Version 2 (issue #351): `Forfeited` carries `client_amount` and
+/// `provider_amount` instead of one `amount`. Earlier versions carried the
+/// single deposited amount.
+pub const EVENT_SCHEMA_VERSION: u32 = 2;
 
 /// A deposit is now held by the contract.
 ///
@@ -100,8 +109,10 @@ pub struct Released {
 /// A deposit has gone back to the client, who cancelled inside their window.
 ///
 /// Emitted by `cancel_by_client` when the call landed on or before the booking's
-/// `cancel_deadline`, and only after the transfer out of the contract address
-/// succeeded. The record becomes [`crate::types::BookingState::Refunded`].
+/// `cancel_deadline`, and also when a late cancellation's refund share is the
+/// full 10000 basis points. Only emitted after the transfer out of the contract
+/// address succeeded. The record becomes
+/// [`crate::types::BookingState::Refunded`].
 ///
 /// [`Cancelled`] is its sibling for the same destination with a different
 /// reason: there the professional called the session off, and only that counts
@@ -138,25 +149,37 @@ pub struct Cancelled {
     pub amount: i128,
 }
 
-/// A deposit has gone to the professional for a session that did not happen.
+/// A deposit has gone to the professional for a session that did not happen,
+/// in whole or in part.
 ///
-/// Emitted by `cancel_by_client` past the deadline and by `claim_no_show`, and
-/// only after the transfer out of the contract address succeeded. One name for
-/// one outcome: whether the client admits the late cancellation or the
-/// professional claims the silence, the deposit is forfeit the same way, so the
-/// event worker never has to reconcile two names for the same fact.
+/// Emitted by `cancel_by_client` past the deadline (except when the client's
+/// refund share is the full 10000 basis points, which emits [`Refunded`]) and
+/// by `claim_no_show`, and only after every transfer out of the contract
+/// address succeeded. One name for one outcome: whether the client admits the
+/// late cancellation or the professional claims the silence, the deposit is
+/// forfeit the same way, so the event worker never has to reconcile two names
+/// for the same fact.
+///
+/// Schema version 2 (issue #351): data carries both amounts so an indexer sees
+/// a split settlement without reading storage. `client_amount + provider_amount`
+/// always equals the booking's stored `amount`; rounding is taken from the
+/// client's side, so the provider's remainder is the larger of the two when a
+/// split does not divide evenly.
 ///
 /// The record becomes [`crate::types::BookingState::Released`], because that is
 /// where the money went — but the event is deliberately *not* [`Released`], or a
 /// no-show would count as a session the professional held.
 ///
-/// Topics: `("forfeited", booking_id)`. Data: `amount`.
-#[contractevent(topics = ["forfeited"], data_format = "single-value")]
+/// Topics: `("forfeited", booking_id)`. Data: map `{ client_amount,
+/// provider_amount }`.
+#[contractevent(topics = ["forfeited"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Forfeited {
     /// The booking whose deposit was forfeited.
     #[topic]
     pub booking_id: BookingId,
-    /// Amount forfeited to the professional, in the token's smallest unit.
-    pub amount: i128,
+    /// Amount returned to the client, in the token's smallest unit.
+    pub client_amount: i128,
+    /// Amount paid to the professional, in the token's smallest unit.
+    pub provider_amount: i128,
 }

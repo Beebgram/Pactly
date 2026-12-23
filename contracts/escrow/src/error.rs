@@ -40,4 +40,7 @@ pub enum Error {
     InvalidAdmin = 101,
     /// New bookings are disabled until the administrator resumes them.
     Paused = 102,
+    /// Issue #351: the late-cancellation refund share is outside the accepted
+    /// range of 0 to 10000 basis points.
+    InvalidRefundShare = 103,
 }

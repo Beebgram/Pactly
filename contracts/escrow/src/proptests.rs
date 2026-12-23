@@ -316,6 +316,7 @@ impl Harness {
             token.clone(),
             amount,
             cancel_deadline,
+            0_u32,
         )
             .into_val(&self.env);
         let transfer_args: Vec<Val> =
@@ -355,6 +356,7 @@ impl Harness {
             &token,
             &amount,
             &cancel_deadline,
+            &0_u32,
         );
 
         match (predicted, result) {

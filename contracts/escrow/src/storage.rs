@@ -9,11 +9,18 @@
 //! `cancel_deadline` — an archived entry would strand a locked deposit — so
 //! `create_booking` (Story 1.3) must reject a `cancel_deadline` further out than
 //! [`BUMP_LEDGERS`] worth of time from now.
+//!
+//! Versioned layout (issue #351): the current [`Booking`] record is written
+//! under [`DataKey::BookingV2`]. A record written before that change sits under
+//! [`DataKey::Booking`] in the old [`crate::types::BookingV1`] shape and is
+//! still read back, with a late refund share of zero. The first write to such a
+//! record moves it to `BookingV2` and removes the old entry, so there is never
+//! more than one copy of a booking.
 
 use soroban_sdk::{contracttype, Address, Env};
 
 use crate::error::Error;
-use crate::types::{Booking, BookingId};
+use crate::types::{Booking, BookingId, BookingV1};
 
 /// The network's target ledger close time, in seconds.
 ///
@@ -42,10 +49,13 @@ pub const BUMP_THRESHOLD_LEDGERS: u32 = BUMP_LEDGERS - DAY_IN_LEDGERS;
 pub enum DataKey {
     /// The contract administrator, first written by `initialize`.
     Admin,
-    /// One booking record, keyed by its caller-supplied 16-byte id.
+    /// Version-1 booking record, kept only so records written before issue
+    /// #351 still decode. No new record is ever written under this key.
     Booking(BookingId),
     /// The address that can accept the next administrator role.
     PendingAdmin,
+    /// Current booking record (issue #351: includes `late_refund_share_bps`).
+    BookingV2(BookingId),
     /// Whether new deposits are temporarily disabled.
     Paused,
 }
@@ -104,27 +114,51 @@ pub fn set_paused(env: &Env, paused: bool) {
 }
 
 /// Whether a booking is already stored under `booking_id`.
+
+/// Whether a booking is already stored under `booking_id`, in either layout.
 pub fn has_booking(env: &Env, booking_id: &BookingId) -> bool {
     env.storage()
         .persistent()
-        .has(&DataKey::Booking(booking_id.clone()))
+        .has(&DataKey::BookingV2(booking_id.clone()))
+        || env
+            .storage()
+            .persistent()
+            .has(&DataKey::Booking(booking_id.clone()))
 }
 
-/// Write a booking record, creating or replacing it.
+/// Write a booking record in the current layout, creating or replacing it.
+/// A legacy version-1 entry for the same id is removed so only one copy exists.
 pub fn set_booking(env: &Env, booking_id: &BookingId, booking: &Booking) {
-    let key = DataKey::Booking(booking_id.clone());
+    let legacy_key = DataKey::Booking(booking_id.clone());
+    if env.storage().persistent().has(&legacy_key) {
+        env.storage().persistent().remove(&legacy_key);
+    }
+    let key = DataKey::BookingV2(booking_id.clone());
     env.storage().persistent().set(&key, booking);
     bump(env, &key);
 }
 
 /// Read a booking record. Does not write, so a view call stays read-only.
 ///
-/// Returns [`Error::BookingNotFound`] when nothing is stored under `booking_id`.
+/// Reads the current layout first, then the legacy version-1 layout, which
+/// decodes with a late refund share of zero. Returns
+/// [`Error::BookingNotFound`] when nothing is stored under `booking_id`.
 pub fn get_booking(env: &Env, booking_id: &BookingId) -> Result<Booking, Error> {
-    env.storage()
+    if let Some(booking) = env
+        .storage()
         .persistent()
-        .get(&DataKey::Booking(booking_id.clone()))
-        .ok_or(Error::BookingNotFound)
+        .get::<_, Booking>(&DataKey::BookingV2(booking_id.clone()))
+    {
+        return Ok(booking);
+    }
+    if let Some(old) = env
+        .storage()
+        .persistent()
+        .get::<_, BookingV1>(&DataKey::Booking(booking_id.clone()))
+    {
+        return Ok(old.into());
+    }
+    Err(Error::BookingNotFound)
 }
 
 /// Push a persistent entry's TTL out so an active booking is not archived.
