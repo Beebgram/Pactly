@@ -261,6 +261,56 @@ export function cancelByClient(
   return invoke("cancel_by_client", [scBookingId(bookingId)], signer, overrides);
 }
 
+/** Issue #350: builds and simulates a contract call but does NOT sign or send
+ * it. The returned `unsignedXdr` is for the caller's own wallet to sign. Used
+ * by the native Pactly contract cancellation path (`cancel_by_client` /
+ * `cancel_by_professional`) so no admin step is needed. */
+export async function buildUnsignedContractCall(
+  method: string,
+  bookingId: string,
+  signerAddress: string,
+  overrides: Partial<ChainCallDeps> = {},
+): Promise<{ unsignedXdr: string; txHash: string }> {
+  const deps = defaultDeps(overrides);
+  if (!deps.contractId) {
+    throw new ChainConfigError(
+      "ESCROW_CONTRACT_ID is empty. Deploy the escrow contract and set ESCROW_CONTRACT_ID " +
+        "before making a contract call (see `npm run setup:testnet`).",
+    );
+  }
+  const contract = new Contract(deps.contractId);
+  const sourceAccount = await deps.getAccount(signerAddress);
+  const tx = new TransactionBuilder(sourceAccount, { fee: BASE_FEE, networkPassphrase: deps.networkPassphrase })
+    .addOperation(contract.call(method, scBookingId(bookingId)))
+    .setTimeout(30)
+    .build();
+  const simulation = await deps.simulate(tx);
+  if (rpc.Api.isSimulationError(simulation)) {
+    throw translateHostErrorMessage(simulation.error);
+  }
+  const prepared = rpc.assembleTransaction(tx, simulation).build();
+  return {
+    unsignedXdr: prepared.toXDR(),
+    txHash: Buffer.from(prepared.hash()).toString("hex").toLowerCase(),
+  };
+}
+
+export function buildCancelByClientUnsigned(
+  bookingId: string,
+  signerAddress: string,
+  overrides: Partial<ChainCallDeps> = {},
+): Promise<{ unsignedXdr: string; txHash: string }> {
+  return buildUnsignedContractCall("cancel_by_client", bookingId, signerAddress, overrides);
+}
+
+export function buildCancelByProfessionalUnsigned(
+  bookingId: string,
+  signerAddress: string,
+  overrides: Partial<ChainCallDeps> = {},
+): Promise<{ unsignedXdr: string; txHash: string }> {
+  return buildUnsignedContractCall("cancel_by_professional", bookingId, signerAddress, overrides);
+}
+
 /** Claims a forfeited deposit after the free-cancellation window has
  * closed. Requires `signer` to be the booking's own professional. */
 export function claimNoShow(

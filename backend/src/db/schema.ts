@@ -535,6 +535,11 @@ export const bookings = sqliteTable("bookings", {
   clientReminderShownAt: integer("client_reminder_shown_at"),
   /** Issue #152: client choice to silence reminder on this booking. */
   clientReminderSilenced: integer("client_reminder_silenced", { mode: "boolean" }).notNull().default(false),
+  /** Issue #349/#350: the late-cancellation refund share frozen at booking
+   * creation from the shop's cancellation window (basis points, 0..10000). */
+  lateRefundShareBps: integer("late_refund_share_bps").notNull().default(0),
+  /** Version of the cancellation policy that froze this booking. */
+  cancellationPolicyVersion: integer("cancellation_policy_version").notNull().default(1),
   /** Issue #35: UTC epoch seconds when provider reminder was shown. Set once,
    * never cleared. When null and appointment is within 24h, reminder is
    * shown to provider. */
@@ -873,7 +878,7 @@ export const webauthnChallenges = sqliteTable("webauthn_challenges", {
   index("idx_webauthn_challenges_expires_at").on(table.expiresAt),
 ]);
 
-export const ADMIN_DECISION_ACTIONS = ["approve-application", "reject-application", "resolve-dispute"] as const;
+export const ADMIN_DECISION_ACTIONS = ["approve-application", "reject-application", "resolve-dispute", "policy-decided-cancel"] as const;
 export type AdminDecisionAction = (typeof ADMIN_DECISION_ACTIONS)[number];
 
 /** An append-only record of every admin decision: who decided, what they did,
@@ -886,6 +891,9 @@ export const adminDecisionAudit = sqliteTable("admin_decision_audit", {
   action: text("action", { enum: ADMIN_DECISION_ACTIONS }).notNull(),
   targetId: text("target_id").notNull(),
   reason: text("reason"),
+  /** Issue #350: the cancellation policy tier that applied, when the audit row
+   * records a policy-decided or policy-confirmed settlement. */
+  policyTier: text("policy_tier"),
   /** UTC epoch milliseconds. */
   decidedAt: integer("decided_at").notNull(),
 }, (table) => [
@@ -1067,4 +1075,53 @@ export const jobs = sqliteTable("jobs", {
   /** Failures since the last success; drives the backoff. */
   consecutiveFailures: integer("consecutive_failures").notNull().default(0),
   runCount: integer("run_count").notNull().default(0),
+});
+
+/**
+ * Issue #350: a cancellation the policy has already decided. On the Trustless
+ * Work path the booking sits in a separate "policy decided" queue with the
+ * outcome pre-filled, and moves to "contested" if the other party counter-
+ * claims during the objection window. On the native Pactly contract path the
+ * cancel XDR is built for the caller and the row records "awaiting-signature".
+ */
+export const CANCELLATION_STATUSES = [
+  "awaiting-signature",
+  "policy-decided",
+  "contested",
+  "confirmed",
+  "settled",
+] as const;
+export type CancellationStatus = (typeof CANCELLATION_STATUSES)[number];
+
+export const CANCELLATION_ADAPTERS = ["pactly", "trustless-work"] as const;
+export type CancellationAdapterKind = (typeof CANCELLATION_ADAPTERS)[number];
+
+export const bookingCancellations = sqliteTable("booking_cancellations", {
+  id: text("id").primaryKey(),
+  bookingId: text("booking_id")
+    .notNull()
+    .unique()
+    .references(() => bookings.id),
+  requestedByWallet: text("requested_by_wallet").notNull(),
+  requestedByRole: text("requested_by_role", { enum: ["client", "provider"] as const }).notNull(),
+  reason: text("reason", { enum: DISPUTE_REASONS }).notNull(),
+  adapter: text("adapter", { enum: CANCELLATION_ADAPTERS }).notNull(),
+  tier: text("tier").notNull(),
+  refundShareBps: integer("refund_share_bps").notNull(),
+  clientRefundAmount: text("client_refund_amount").notNull(),
+  providerAmount: text("provider_amount").notNull(),
+  suggestedOutcome: text("suggested_outcome", { enum: DISPUTE_OUTCOMES }),
+  status: text("status", { enum: CANCELLATION_STATUSES }).notNull(),
+  /** Trustless Work policy-decided rows only: instant after which one admin
+   * confirmation may build the resolution if no counter-claim arrived. */
+  objectionDeadline: integer("objection_deadline"),
+  /** Expected settlement instant shown on the booking to both sides. */
+  expectedSettlementAt: integer("expected_settlement_at"),
+  pendingTxHash: text("pending_tx_hash"),
+  counterClaimByWallet: text("counter_claim_by_wallet"),
+  counterClaimAt: integer("counter_claim_at"),
+  counterClaimNote: text("counter_claim_note"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+  resolvedAt: integer("resolved_at"),
 });

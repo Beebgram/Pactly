@@ -286,6 +286,8 @@ export interface BookingView {
   price: Money;
   slotStartsAt: number | null;
   disputeDeadline: number | null;
+  /** Issue #350: expected settlement date shown to both sides. */
+  expectedSettlementAt: number | null;
   cancelDeadline: number;
   /** UTC epoch seconds -- server clock at response time. Resynced on every
    * refetch so the free-cancellation countdown stays aligned with the
@@ -341,6 +343,8 @@ export interface BookingListItemBase {
   /** UTC epoch seconds -- `null` only for a pre-3.4 booking with no slot. */
   slotStartsAt: number | null;
   disputeDeadline: number | null;
+  /** Issue #350: expected settlement date shown to both sides. */
+  expectedSettlementAt: number | null;
   deposit: Money;
   balance: Money;
   price: Money;
@@ -481,6 +485,48 @@ export interface OpenDisputeResponse extends ActionResponse {
   note?: string;
   /** Issue #22: the SHA-256 hex evidence hash the opener attached (or undefined). */
   evidenceHash?: string;
+}
+
+/** Issue #350: policy preview shown before the user signs a cancellation. */
+export interface CancellationPreviewResponse {
+  reason: "client-cancel" | "provider-cancel" | "client-no-show" | "provider-no-show" | "disagreement";
+  tier: "free-window" | "late-cancel" | "provider-cancel" | "no-show" | "disagreement";
+  refundShareBps: number;
+  clientRefundAmount: string;
+  providerAmount: string;
+  suggestedOutcome?: "refund-client" | "pay-provider";
+  policyDecided: boolean;
+  adapter: "pactly" | "trustless-work";
+  expectedSettlementAt: number;
+  objectionWindowSeconds: number;
+  pending: boolean;
+}
+
+export interface CancellationRow {
+  id: string;
+  bookingId: string;
+  requestedByRole: "client" | "provider";
+  reason: "client-cancel" | "provider-cancel" | "client-no-show" | "provider-no-show" | "disagreement";
+  adapter: "pactly" | "trustless-work";
+  tier: string;
+  refundShareBps: number;
+  clientRefundAmount: string;
+  providerAmount: string;
+  suggestedOutcome: "refund-client" | "pay-provider" | null;
+  status: "awaiting-signature" | "policy-decided" | "contested" | "confirmed" | "cancelled";
+  objectionDeadline: number | null;
+  expectedSettlementAt: number | null;
+}
+
+export interface RequestCancellationResponse {
+  cancellation: CancellationRow;
+  alreadyPending: boolean;
+  adapter: "pactly" | "trustless-work";
+  action: "cancel_by_client" | "cancel_by_professional" | "start_dispute";
+  outcome: Omit<CancellationPreviewResponse, "adapter" | "expectedSettlementAt" | "objectionWindowSeconds" | "pending">;
+  expectedSettlementAt: number;
+  unsignedXdr?: string;
+  txHash?: string;
 }
 
 /** `POST /admin/bookings/:id/resolve`'s response. */

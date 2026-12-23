@@ -117,6 +117,8 @@ import {
   recordEscrowDisputeResolutionSync,
 } from "../db/escrowDisputeResolutions.js";
 import { insertAdminDecisionAuditSync } from "../db/adminDecisionAudit.js";
+import { getBookingCancellation, getBookingCancellationsForBookings } from "../db/cancellations.js";
+import { evaluateCancellationPolicy, freezeCancellationPolicy } from "./cancellationPolicy.js";
 import { recordEscrowEventForBothParties } from "../db/escrowEvents.js";
 import { listContractDeployments, recordContractDeployment } from "../db/escrowContractDeployments.js";
 import { escrowDisputeOpenings, bookings } from "../db/schema.js";
@@ -570,6 +572,7 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
   const depositAmount = computeDepositAmount(profile.priceAmount, profile.depositRateBps);
   const balanceAmount = (BigInt(profile.priceAmount) - BigInt(depositAmount)).toString();
   const cancelDeadline = input.slotStartsAt - profile.cancellationWindowHours * 3600;
+  const frozenPolicy = freezeCancellationPolicy(profile.cancellationWindowHours);
   const bookingId = generateBookingId();
   const holdExpiresAt = now + HOLD_DURATION_SECONDS;
   const intakeAnswers = snapshotIntakeAnswers(parseIntakeQuestions(profile.intakeQuestions), input.intakeAnswers);
@@ -588,6 +591,8 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
       slotId: slot.id,
       holdExpiresAt,
       intakeAnswers: serializeIntakeAnswers(intakeAnswers),
+      lateRefundShareBps: frozenPolicy.lateRefundShareBps,
+      cancellationPolicyVersion: frozenPolicy.policyVersion,
       createdAt: Date.now(),
     },
     now,
@@ -1187,7 +1192,7 @@ export async function resolveBookingDispute(
   bookingId: string,
   outcome: DisputeOutcome,
   adapter: EscrowAdapter = defaultEscrowAdapter,
-  audit?: { adminWallet: string; reason?: string },
+  audit?: { adminWallet: string; reason?: string; policyTier?: string },
 ): Promise<ResolveBookingDisputeResult> {
   const booking = await requireBooking(db, bookingId);
   // Issue #33: a second resolve returns the stored outcome and does not
@@ -1242,9 +1247,10 @@ export async function resolveBookingDispute(
       const cleanReason = typeof audit.reason === "string" ? audit.reason.trim() : "";
       insertAdminDecisionAuditSync(tx, {
         adminWallet: audit.adminWallet,
-        action: "resolve-dispute",
+        action: audit.policyTier ? "policy-decided-cancel" : "resolve-dispute",
         targetId: bookingId,
         reason: cleanReason.length > 0 ? cleanReason : null,
+        policyTier: audit.policyTier ?? null,
         decidedAt: Date.now(),
       });
     }
@@ -1538,17 +1544,16 @@ function isDisputeReasonAllowedForRole(reason: DisputeReason, role: "client" | "
  * applies doubly here, since there is no suggestion).
  */
 function computeSuggestedOutcome(reason: DisputeReason, booking: BookingRow, now: number): DisputeOutcome | undefined {
-  switch (reason) {
-    case "provider-cancel":
-    case "provider-no-show":
-      return "refund-client";
-    case "client-no-show":
-      return "pay-provider";
-    case "client-cancel":
-      return now <= booking.cancelDeadline ? "refund-client" : "pay-provider";
-    case "disagreement":
-      return undefined;
+  const outcome = evaluateCancellationPolicy(reason, booking, now);
+  if (outcome.policyDecided) {
+    return outcome.suggestedOutcome;
   }
+  // Manual reasons keep their existing guidance: a provider no-show still
+  // suggests refunding the client, a client no-show pays the provider, and a
+  // disagreement has no suggestion at all.
+  if (reason === "provider-no-show") return "refund-client";
+  if (reason === "client-no-show") return "pay-provider";
+  return undefined;
 }
 
 export interface OpenDisputeResult extends UnsignedTransaction {
@@ -1722,20 +1727,33 @@ export async function listOpenDisputes(db: Db): Promise<AdminDisputeListItem[]> 
   const disputedBookings = candidateBookings.filter((booking) => lifecycleByBooking.get(booking.id)?.action === "disputed");
   if (disputedBookings.length === 0) return [];
 
-  const openingByBooking = await getEscrowDisputeOpeningsForBookings(
+  const cancellationByBooking = await getBookingCancellationsForBookings(
     db,
     disputedBookings.map((booking) => booking.id),
   );
+  // Issue #350: a cancellation the policy already decided (and that has not
+  // been counter-claimed) belongs in the separate "policy decided" queue, not
+  // the ordinary contested queue. Only a counter-claim moves it here.
+  const contestedBookings = disputedBookings.filter((booking) => {
+    const cancellation = cancellationByBooking.get(booking.id);
+    if (!cancellation) return true;
+    return cancellation.status === "contested" || cancellation.status === "confirmed";
+  });
+  if (contestedBookings.length === 0) return [];
+  const openingByBooking = await getEscrowDisputeOpeningsForBookings(
+    db,
+    contestedBookings.map((booking) => booking.id),
+  );
 
-  const providerIds = [...new Set(disputedBookings.map((booking) => booking.providerProfileId))];
+  const providerIds = [...new Set(contestedBookings.map((booking) => booking.providerProfileId))];
   const profiles = await Promise.all(providerIds.map((id) => getProviderProfileById(db, id)));
   const profileById = new Map(profiles.filter((profile): profile is NonNullable<typeof profile> => Boolean(profile)).map((profile) => [profile.id, profile]));
 
-  const slotIds = [...new Set(disputedBookings.map((booking) => booking.slotId).filter((id): id is string => id !== null))];
+  const slotIds = [...new Set(contestedBookings.map((booking) => booking.slotId).filter((id): id is string => id !== null))];
   const slots = await Promise.all(slotIds.map((id) => getSlotById(db, id)));
   const slotById = new Map(slots.filter((slot): slot is NonNullable<typeof slot> => Boolean(slot)).map((slot) => [slot.id, slot]));
 
-  return disputedBookings.map((booking) => {
+  return contestedBookings.map((booking) => {
     const opening = openingByBooking.get(booking.id);
     const matchesCurrentContract = opening !== undefined && opening.contractId === booking.escrowContractId;
     const profile = profileById.get(booking.providerProfileId);
@@ -2333,6 +2351,24 @@ export interface BookingView {
    * own receiver, shown (and copyable) on the booking for both sides.
    * `null` only when the shop's profile cannot be found. */
   receivingAddress: string | null;
+  /** Issue #350: the expected settlement date shown to both sides. For a
+   * pending cancellation this is the policy's settlement instant (the end of
+   * the objection window on the policy-decided path, or right after signing
+   * on the native path); otherwise it is the end of the dispute window after
+   * the appointment. `null` when the booking has no appointment time. */
+  expectedSettlementAt: number | null;
+  /** Issue #350: the pending policy-decided cancellation for this booking,
+   * if one has been requested. */
+  cancellation: {
+    id: string;
+    status: string;
+    tier: string;
+    refundShareBps: number;
+    clientRefundAmount: string;
+    providerAmount: string;
+    objectionDeadline: number | null;
+    expectedSettlementAt: number | null;
+  } | null;
 }
 
 /**
@@ -2442,6 +2478,8 @@ export async function getBookingView(
   const lifecycle = (await getEscrowLifecycle(db, bookingId)) ?? {};
   const slot = booking.slotId ? await getSlotById(db, booking.slotId) : undefined;
   const slotStartsAt = slot?.startsAt ?? null;
+  const cancellation = await getBookingCancellation(db, bookingId);
+  const expectedSettlementAt = cancellation?.expectedSettlementAt ?? getDisputeDeadline(slotStartsAt) ?? null;
 
   // Issue #35 / #152 / #153: check and mark reminder
   let reminderShown = false;
@@ -2502,6 +2540,19 @@ export async function getBookingView(
     clientReminderSilenced: Boolean(booking.clientReminderSilenced),
     receivingAddress: profile?.walletAddress ?? null,
     disputeOpenedByWallet,
+    expectedSettlementAt,
+    cancellation: cancellation
+      ? {
+          id: cancellation.id,
+          status: cancellation.status,
+          tier: cancellation.tier,
+          refundShareBps: cancellation.refundShareBps,
+          clientRefundAmount: cancellation.clientRefundAmount,
+          providerAmount: cancellation.providerAmount,
+          objectionDeadline: cancellation.objectionDeadline,
+          expectedSettlementAt: cancellation.expectedSettlementAt,
+        }
+      : null,
   };
 }
 
@@ -2754,6 +2805,8 @@ export interface BookingListItemBase {
    * `slotId`. */
   slotStartsAt: number | null;
   disputeDeadline: number | null;
+  /** Issue #350: expected settlement date shown to both sides. */
+  expectedSettlementAt: number | null;
   deposit: Money;
   balance: Money;
   price: Money;
@@ -2878,6 +2931,7 @@ function toBookingListItemBase(
     id: booking.id,
     slotStartsAt,
     disputeDeadline: getDisputeDeadline(slotStartsAt),
+    expectedSettlementAt: getDisputeDeadline(slotStartsAt) ?? null,
     deposit: { amount: booking.depositAmount, asset: ASSET },
     balance: { amount: booking.balanceAmount, asset: ASSET },
     price: { amount: (BigInt(booking.depositAmount) + BigInt(booking.balanceAmount)).toString(), asset: ASSET },

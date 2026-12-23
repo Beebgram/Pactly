@@ -9,6 +9,8 @@ export interface NewAdminDecisionAudit {
   action: AdminDecisionAction;
   targetId: string;
   reason: string | null;
+  /** Issue #350: policy tier that applied (optional). */
+  policyTier?: string | null;
   /** UTC epoch milliseconds. */
   decidedAt: number;
 }
@@ -24,6 +26,7 @@ export function insertAdminDecisionAuditSync(db: DbOrTx, values: NewAdminDecisio
       action: values.action,
       targetId: values.targetId,
       reason: values.reason,
+      policyTier: values.policyTier ?? null,
       decidedAt: values.decidedAt,
     })
     .run();

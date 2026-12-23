@@ -146,6 +146,19 @@ import {
   getProviderDepositWeekTotals,
   type BuildBalancePaymentDeps,
 } from "./services/booking.js";
+import {
+  CancellationError,
+  CounterClaimNotAllowedError,
+  ObjectionWindowClosedError,
+  ObjectionWindowOpenError,
+  confirmPolicyDecidedCancellation,
+  counterClaimCancellation,
+  listPolicyDecidedQueue,
+  previewCancellation,
+  requestCancellation,
+} from "./services/cancellation.js";
+import type { CancellationAdapterKind } from "./db/schema.js";
+import type { ChainCallDeps } from "./chain/client.js";
 import { getProviderTrustlineStatus } from "./services/providerTrustline.js";
 import {
   BookingOutsideCancellationWindowError,
@@ -430,6 +443,12 @@ export interface CreateAppOptions {
    * `config` and share one process-wide store. A test passes its own
    * `store`/`now` so counts never leak between tests. */
   rateLimit?: Partial<RateLimitSettings>;
+  /** Issue #350: pin the cancellation escrow path (default "auto" detects the
+   * native Pactly contract by contract id). */
+  cancellationAdapter?: CancellationAdapterKind | "auto";
+  /** Issue #350: overrides for building the native cancellation XDR (tests
+   * inject every chain stage so no network is touched). */
+  chainCancelDeps?: Partial<ChainCallDeps>;
 }
 
 export function createApp(db: Db, options: CreateAppOptions = {}): App {
@@ -2406,6 +2425,100 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
    * whitelist (Story 3.6 review round), so an unknown reason *or* one that
    * belongs to the other role never reaches the adapter, both surfacing as
    * the identical `400 INVALID_REASON`. */
+  // ---------------------------------------------------------------------
+  // Issue #350: policy-decided cancellations. A cancel action separate from
+  // "open a dispute": the frozen policy decides the outcome and the UI shows
+  // it before signing. Native Pactly contract path builds the cancel XDR for
+  // the caller; Trustless Work opens the dispute into the separate policy
+  // decided queue with an objection window.
+  // ---------------------------------------------------------------------
+
+  app.get("/bookings/:id/cancel/preview", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    try {
+      const preview = await previewCancellation(
+        db,
+        bookingId,
+        c.get("walletAddress"),
+        Math.floor(Date.now() / 1000),
+        options.cancellationAdapter,
+      );
+      return c.json(preview);
+    } catch (error) {
+      if (error instanceof BookingNotFoundError) {
+        return c.json({ code: "BOOKING_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof CancellationError || error instanceof BookingEscrowStateError) {
+        return c.json({ code: "BOOKING_STATE", message: error.message }, 409);
+      }
+      throw error;
+    }
+  });
+
+  app.post("/bookings/:id/cancel", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    try {
+      const result = await requestCancellation(db, bookingId, c.get("walletAddress"), {
+        adapter: escrowAdapter,
+        adapterKind: options.cancellationAdapter,
+        now: Math.floor(Date.now() / 1000),
+        chainDeps: options.chainCancelDeps,
+      });
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof BookingNotFoundError) {
+        return c.json({ code: "BOOKING_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof BookingActionPendingError) {
+        return c.json({ code: "ACTION_PENDING", message: error.message }, 409);
+      }
+      if (error instanceof CancellationError || error instanceof BookingEscrowStateError) {
+        return c.json({ code: "BOOKING_STATE", message: error.message }, 409);
+      }
+      if (error instanceof EscrowApiError || error instanceof EscrowRequestError || error instanceof EscrowConfigError) {
+        const response = escrowErrorResponse(error);
+        return c.json({ code: response.code, message: response.message }, response.status);
+      }
+      throw error;
+    }
+  });
+
+  app.post("/bookings/:id/cancel/counter-claim", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    const body = await c.req.json().catch(() => undefined);
+    const note = typeof body?.note === "string" ? body.note : "";
+    try {
+      const cancellation = await counterClaimCancellation(
+        db,
+        bookingId,
+        c.get("walletAddress"),
+        note,
+        Math.floor(Date.now() / 1000),
+      );
+      return c.json({ cancellation });
+    } catch (error) {
+      if (error instanceof BookingNotFoundError) {
+        return c.json({ code: "BOOKING_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof ObjectionWindowClosedError) {
+        return c.json({ code: "OBJECTION_WINDOW_CLOSED", message: error.message }, 409);
+      }
+      if (error instanceof CounterClaimNotAllowedError) {
+        return c.json({ code: "CANCELLATION_STATE", message: error.message }, 409);
+      }
+      throw error;
+    }
+  });
+
   app.post("/bookings/:id/dispute", requirePactlyAuth, requireFreshAssertion, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
@@ -2521,6 +2634,51 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
    * Boundaries: "The admin may pick either outcome"). Any admin wallet may
    * view this, whether or not it is also the dispute resolver -- only
    * `/admin/bookings/:id/resolve` itself needs that stricter check. */
+  /** Issue #350: the separate "policy decided" queue. Only cancellations the
+   * frozen policy decided appear here; a counter-claim moves a case to the
+   * ordinary contested queue (`/admin/disputes`). */
+  app.get("/admin/cancellations/policy-decided", requirePactlyAuth, requireAdmin, async (c) => {
+    const cancellations = await listPolicyDecidedQueue(db);
+    return c.json({ cancellations });
+  });
+
+  /** One admin confirmation after the objection window, building the
+   * pre-filled resolution with nothing to re-enter. */
+  app.post("/admin/cancellations/:id/confirm", requirePactlyAuth, requireAdmin, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    try {
+      const result = await confirmPolicyDecidedCancellation(
+        db,
+        bookingId,
+        c.get("walletAddress"),
+        escrowAdapter,
+        Math.floor(Date.now() / 1000),
+      );
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof ObjectionWindowOpenError) {
+        return c.json({ code: "OBJECTION_WINDOW_OPEN", message: error.message }, 409);
+      }
+      if (error instanceof CounterClaimNotAllowedError) {
+        return c.json({ code: "CANCELLATION_STATE", message: error.message }, 409);
+      }
+      if (error instanceof BookingActionPendingError) {
+        return c.json({ code: "ACTION_PENDING", message: error.message }, 409);
+      }
+      if (error instanceof BookingEscrowStateError) {
+        return c.json({ code: "BOOKING_STATE", message: error.message }, 409);
+      }
+      if (error instanceof EscrowApiError || error instanceof EscrowRequestError || error instanceof EscrowConfigError) {
+        const response = escrowErrorResponse(error);
+        return c.json({ code: response.code, message: response.message }, response.status);
+      }
+      throw error;
+    }
+  });
+
   app.get("/admin/disputes", requirePactlyAuth, requireAdmin, async (c) => {
     const disputes = await listOpenDisputes(db);
     return c.json({ disputes });

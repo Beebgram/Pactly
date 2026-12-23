@@ -46,6 +46,10 @@ export interface NewBooking {
   holdExpiresAt?: number;
   /** Issues #146-#148: JSON-encoded intake answers (see the schema). */
   intakeAnswers?: string;
+  /** Issue #349/#350: frozen late-cancellation refund share, basis points. */
+  lateRefundShareBps?: number;
+  /** Issue #349/#350: frozen policy version. */
+  cancellationPolicyVersion?: number;
   createdAt: number;
 }
 
@@ -76,6 +80,8 @@ export async function insertBooking(db: Db, values: NewBooking): Promise<void> {
     slotId: values.slotId,
     holdExpiresAt: values.holdExpiresAt,
     intakeAnswers: values.intakeAnswers ?? "[]",
+    lateRefundShareBps: values.lateRefundShareBps ?? 0,
+    cancellationPolicyVersion: values.cancellationPolicyVersion ?? 1,
     createdAt: values.createdAt,
   });
 }
@@ -104,12 +110,12 @@ export async function insertBookingHoldIfSlotFree(
     INSERT INTO bookings (
       id, provider_profile_id, client_wallet_address, client_email, token_address,
       deposit_amount, balance_amount, cancel_deadline, slot_id, hold_expires_at,
-      balance_state, intake_answers, created_at
+      balance_state, intake_answers, late_refund_share_bps, cancellation_policy_version, created_at
     )
     SELECT
       ${values.id}, ${values.providerProfileId}, ${values.clientWalletAddress}, ${values.clientEmail ?? null}, ${values.tokenAddress},
       ${values.depositAmount}, ${values.balanceAmount ?? "0"}, ${values.cancelDeadline}, ${values.slotId}, ${values.holdExpiresAt},
-      ${values.balanceState ?? "unpaid"}, ${values.intakeAnswers ?? "[]"}, ${values.createdAt}
+      ${values.balanceState ?? "unpaid"}, ${values.intakeAnswers ?? "[]"}, ${values.lateRefundShareBps ?? 0}, ${values.cancellationPolicyVersion ?? 1}, ${values.createdAt}
     WHERE NOT EXISTS (
       SELECT 1 FROM bookings existing
       WHERE existing.slot_id = ${values.slotId}

@@ -1246,8 +1246,8 @@ export function BookingPage() {
             <b>YOUR PROTECTION</b>
             <p>
               {freeCancellationEnded
-                ? "The free-cancellation window has ended for this appointment. A cancellation from here goes through resolution under the booking policy."
-                : `Your booking policy says cancelling before ${formatDeadline(cancelDeadline)} returns all ${formatTryAmount(depositAmount)} through resolution.`}{" "}
+                ? "The free-cancellation window has ended for this appointment. Cancelling now still uses your booking policy's frozen late-cancellation refund share; the cancel button shows the exact amounts and expected settlement before you sign."
+                : `Your booking policy says cancelling before ${formatDeadline(cancelDeadline)} returns all ${formatTryAmount(depositAmount)}. The cancel button shows your policy outcome and expected settlement before you sign.`}{" "}
               You (as approver) or the provider may sign the supported resolution; Pactly resolves a dispute only after one is opened on
               chain.
             </p>

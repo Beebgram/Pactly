@@ -12,7 +12,8 @@ import {
   submitBalancePayment,
   submitSignedTransaction,
   withdrawDispute,
-} from "../api/hooks";
+  previewCancellation,
+  requestCancellation,} from "../api/hooks";
 import { isDisputeWindowOpen } from "../lib/serverDispute";
 import { isFreeCancelOpen } from "../lib/serverCancel";
 import { LOCAL_CURRENCY_UNAVAILABLE_NOTE } from "../lib/money";
@@ -221,6 +222,8 @@ export function BookingActions({
   const [disputeNote, setDisputeNote] = useState("");
   const [disputeEvidenceHash, setDisputeEvidenceHash] = useState("");
   const [withdrawConfirm, setWithdrawConfirm] = useState(false);
+  /** Issue #350: the policy preview shown before the cancellation signature. */
+  const [cancelPreview, setCancelPreview] = useState<Awaited<ReturnType<typeof previewCancellation>> | null>(null);
   const formatTryAmount = useFormatTry();
 
   function describeFailure(error: unknown): string {
@@ -317,6 +320,70 @@ export function BookingActions({
       }
       await submitSignedTransaction(id, signedXdr, session);
       setNotice({ text: successNotice });
+      onActionSubmitted?.();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        onUnauthorized?.();
+        return;
+      }
+      setNotice({ text: describeFailure(error), alert: true });
+    } finally {
+      setBusyAction(undefined);
+    }
+  }
+
+  /** Issue #350: load the policy outcome and expected settlement date, show
+   * them, and only then ask for the signature. */
+  async function startCancellation(): Promise<void> {
+    if (!session) return;
+    setBusyAction("dispute");
+    setNotice(undefined);
+    try {
+      const preview = await previewCancellation(id, session);
+      setCancelPreview(preview);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        onUnauthorized?.();
+        return;
+      }
+      setNotice({ text: describeFailure(error), alert: true });
+    } finally {
+      setBusyAction(undefined);
+    }
+  }
+
+  async function confirmCancellation(): Promise<void> {
+    if (!session || !cancelPreview) return;
+    setBusyAction("dispute");
+    setNotice(undefined);
+    try {
+      const result = await requestCancellation(id, session);
+      if (result.alreadyPending) {
+        setNotice({ text: "This cancellation is already in progress. Check back for its settlement." });
+        setCancelPreview(null);
+        onActionSubmitted?.();
+        return;
+      }
+      if (!result.unsignedXdr) {
+        setNotice({ text: "The cancellation transaction is not ready yet. Try again in a moment.", alert: true });
+        setCancelPreview(null);
+        return;
+      }
+      let signedXdr: string;
+      try {
+        signedXdr = await signXdr(result.unsignedXdr, session.walletAddress);
+      } catch {
+        setNotice({ text: "You didn't sign. Nothing changed -- try again whenever you're ready." });
+        return;
+      }
+      await submitSignedTransaction(id, signedXdr, session);
+      setCancelPreview(null);
+      setNotice({
+        text:
+          result.adapter === "pactly"
+            ? "Cancellation submitted. The policy decides its outcome."
+            : "Cancellation submitted. The policy outcome is set; the other side has 72 hours to object before Pactly confirms it.",
+      });
       onActionSubmitted?.();
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -545,6 +612,10 @@ export function BookingActions({
       : isFreeCancelOpen({ cancelDeadline, serverTime, syncedAtMs });
   const freeWindowEnded = cancelDeadline != null && serverTime != null && !freeCancelOpen;
   const canFreeCancel = canOpenAction && freeCancelOpen;
+  /** Issue #350: cancellation is its own action, separate from "Open a
+   * dispute", and is offered even after the free-cancellation window (the
+   * policy then applies the frozen late-cancel share). */
+  const canCancel = canOpenAction;
   const hasBalanceToPay = balance.amount !== "0";
   const appointmentNotStarted = slotStartsAt === null || slotStartsAt > Math.floor(Date.now() / 1000);
   const canPayBalance = canAct && viewer === "client" && balanceState === "unpaid" && hasBalanceToPay && appointmentNotStarted && !verifyingBalance;
@@ -615,7 +686,7 @@ export function BookingActions({
     !canApprove &&
     !canRelease &&
     !canDispute &&
-    !canFreeCancel &&
+    !canCancel &&
     !canPayBalance &&
     !canMarkCash &&
     !canMarkArrived &&
@@ -623,7 +694,8 @@ export function BookingActions({
     disputeStep.kind === "idle" &&
     !notice &&
     !arrivedAt &&
-    !receivingAddress
+    !receivingAddress &&
+    !cancelPreview
   ) {
     return null;
   }
@@ -653,7 +725,7 @@ export function BookingActions({
           The free-cancellation window has ended.
         </p>
       )}
-      {disputeStep.kind === "idle" && (canComplete || canApprove || canRelease || canDispute || canFreeCancel) && (
+      {disputeStep.kind === "idle" && (canComplete || canApprove || canRelease || canDispute || canCancel) && (
         <div className="booking-card__actions">
           {canComplete && (
             <button
@@ -685,20 +757,16 @@ export function BookingActions({
               {busyAction === "release" ? "Confirm with your passkey…" : "Release deposit"}
             </button>
           )}
-          {(canDispute || canFreeCancel) && (
+          {(canDispute || canCancel) && (
             <>
-              {canFreeCancel && (
+              {canCancel && (
                 <button
                   type="button"
                   className="button-ghost"
                   disabled={isBusy}
-                  onClick={() => setWalletConfirm({
-                    kind: "dispute",
-                    address: session!.walletAddress,
-                    reason: viewer === "client" ? "client-cancel" : "provider-cancel",
-                  })}
+                  onClick={() => void startCancellation()}
                 >
-                  {busyAction === "dispute" ? "Opening…" : "Cancel booking"}
+                  {busyAction === "dispute" ? "Loading…" : "Cancel booking"}
                 </button>
               )}
               {canDispute && (
@@ -796,6 +864,35 @@ export function BookingActions({
               </button>
             ))}
             <button type="button" className="button-ghost" disabled={isBusy} aria-label="Cancel" onClick={() => setDisputeStep({ kind: "idle" })}>
+              Never mind
+            </button>
+          </div>
+        </div>
+      )}
+
+      {cancelPreview && disputeStep.kind === "idle" && (
+        <div className="booking-card__dispute-panel">
+          <p>
+            <b>Your booking policy says:</b>{" "}
+            {cancelPreview.tier === "late-cancel"
+              ? `a late cancellation returns ${formatTryAmount(cancelPreview.clientRefundAmount)} to you and ${formatTryAmount(cancelPreview.providerAmount)} to the other side (${Math.round(cancelPreview.refundShareBps / 100)}% refund share).`
+              : cancelPreview.tier === "provider-cancel"
+                ? `this cancellation returns all ${formatTryAmount(cancelPreview.clientRefundAmount)} to the client.`
+                : `cancelling before the free-cancellation deadline returns all ${formatTryAmount(cancelPreview.clientRefundAmount)} to the client.`}
+          </p>
+          <p>
+            Expected settlement:{" "}
+            {new Date(cancelPreview.expectedSettlementAt * 1000).toLocaleString()}.
+            {cancelPreview.objectionWindowSeconds > 0
+              ? " The other side has an objection window before Pactly confirms this outcome."
+              : " No admin step is needed."}{" "}
+            The policy applied at submit time decides the final outcome.
+          </p>
+          <div className="booking-card__actions">
+            <button type="button" className="button-primary" disabled={isBusy} onClick={() => void confirmCancellation()}>
+              {busyAction === "dispute" ? "Confirm with your passkey…" : "Confirm cancellation"}
+            </button>
+            <button type="button" className="button-ghost" disabled={isBusy} onClick={() => setCancelPreview(null)}>
               Never mind
             </button>
           </div>

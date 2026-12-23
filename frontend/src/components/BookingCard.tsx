@@ -29,6 +29,8 @@ export interface BookingCardProps {
   slotStartsAt: number | null;
   /** UTC epoch seconds -- dispute opening deadline calculated by the server. */
   disputeDeadline: number | null;
+  /** Issue #350: expected settlement date shown to both sides. */
+  expectedSettlementAt?: number | null;
   /** UTC epoch seconds from the booking payload. */
   serverTime: number;
   deposit: Money;
@@ -124,6 +126,7 @@ export function BookingCard({
   id,
   slotStartsAt,
   disputeDeadline,
+  expectedSettlementAt,
   serverTime,
   deposit,
   balance,
@@ -180,6 +183,12 @@ export function BookingCard({
       <p className="booking-card__appointment">
         {slotStartsAt !== null ? `${formatSlotDay(slotStartsAt)} · ${formatSlotTime(slotStartsAt)}` : "No appointment time on record"}
       </p>
+
+      {expectedSettlementAt != null && (
+        <p className="booking-card__notice" role="status">
+          Expected settlement: {new Date(expectedSettlementAt * 1000).toLocaleDateString()}
+        </p>
+      )}
 
       {holdReleasedReason === "shop-closed-date" && (
         <p className="booking-card__notice" role="status">

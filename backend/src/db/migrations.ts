@@ -244,6 +244,30 @@ const STATEMENTS: readonly string[] = [
     reason TEXT,
     decided_at INTEGER NOT NULL
   )`,
+  // Issue #350: policy-decided cancellations and their objection window.
+  `CREATE TABLE IF NOT EXISTS booking_cancellations (
+    id TEXT PRIMARY KEY,
+    booking_id TEXT NOT NULL UNIQUE REFERENCES bookings(id),
+    requested_by_wallet TEXT NOT NULL,
+    requested_by_role TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    adapter TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    refund_share_bps INTEGER NOT NULL,
+    client_refund_amount TEXT NOT NULL,
+    provider_amount TEXT NOT NULL,
+    suggested_outcome TEXT,
+    status TEXT NOT NULL,
+    objection_deadline INTEGER,
+    expected_settlement_at INTEGER,
+    pending_tx_hash TEXT,
+    counter_claim_by_wallet TEXT,
+    counter_claim_at INTEGER,
+    counter_claim_note TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    resolved_at INTEGER
+  )`,
   `CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL DEFAULT '',
@@ -706,6 +730,17 @@ export function runMigrations(sqlite: Database): void {
   // Issue #152: a client's own silence of the reminder on one booking.
   if (!hasColumn(sqlite, "bookings", "client_reminder_silenced")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN client_reminder_silenced INTEGER NOT NULL DEFAULT 0`);
+  }
+  // Issue #349/#350: frozen cancellation policy on each booking.
+  if (!hasColumn(sqlite, "bookings", "late_refund_share_bps")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN late_refund_share_bps INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!hasColumn(sqlite, "bookings", "cancellation_policy_version")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN cancellation_policy_version INTEGER NOT NULL DEFAULT 1`);
+  }
+  // Issue #350: policy tier recorded on each policy settlement audit row.
+  if (!hasColumn(sqlite, "admin_decision_audit", "policy_tier")) {
+    sqlite.exec(`ALTER TABLE admin_decision_audit ADD COLUMN policy_tier TEXT`);
   }
   // Issue #261: last, so every column an index names already exists on a
   // database created before that column did.

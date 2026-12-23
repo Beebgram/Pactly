@@ -58,7 +58,8 @@ import type {
   CashOutView,
   DepositWeekTotals,
   VerifiedSessionsResponse,
-} from "./types";
+  CancellationPreviewResponse,
+  RequestCancellationResponse,} from "./types";
 import type { Session } from "../wallet";
 
 export function useCategories() {
@@ -544,6 +545,20 @@ export function releaseDeposit(bookingId: string, session: Session, assertionTok
  * resolution" -- policy guidance stated first, chain state kept separate).
  * Building this XDR has no on-chain effect by itself; nothing moves unless
  * the caller goes on to sign and submit it. */
+/** Issue #350: the policy preview the cancellation UI shows before asking
+ * for a signature. Read-only. */
+export function previewCancellation(bookingId: string, session: Session): Promise<CancellationPreviewResponse> {
+  return apiGet<CancellationPreviewResponse>(`/bookings/${bookingId}/cancel/preview`, session.token);
+}
+
+/** Issue #350: starts the policy-decided cancellation. Native Pactly contract
+ * bookings get `cancel_by_client`/`cancel_by_professional` XDR for the
+ * caller's own signature; Trustless Work bookings get the start-dispute XDR
+ * plus a separate "policy decided" review queue entry. */
+export function requestCancellation(bookingId: string, session: Session): Promise<RequestCancellationResponse> {
+  return apiPost<RequestCancellationResponse>(`/bookings/${bookingId}/cancel`, {}, session.token);
+}
+
 export function openDispute(
   bookingId: string,
   reason: DisputeReason,
