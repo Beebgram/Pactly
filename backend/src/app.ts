@@ -57,6 +57,7 @@ import { signXdrForWallet } from "./custodial/keys.js";
 import { getUserByWalletAddress } from "./db/users.js";
 import { getProviderProfileById } from "./db/providerProfiles.js";
 import { getSlotById } from "./db/availabilitySlots.js";
+import { buildBookingCalendarFile } from "./services/calendar.js";
 import { listAdminDecisionAudit } from "./db/adminDecisionAudit.js";
 import { getCategoryById, getCategoryBySlug, insertCategory, updateCategoryVisibility } from "./db/categories.js";
 import { RateUnavailableError, getTryRate } from "./services/rate.js";
@@ -1734,29 +1735,21 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
-/** Issue #26: an ICS calendar file for a locked booking. Only the booking's
- * own client or provider may download it, and only once the booking is
- * locked (a hold that is not yet locked does not offer the file). The file
- * carries the start, the duration, the shop name and the booking URL -- and
- * nothing from the escrow (no deposit transaction, no wallet secret). */
-function escapeIcsText(text: string): string {
-  return text.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\n/g, "\\n");
-}
-
-function formatIcsTime(epochSeconds: number): string {
-  const d = new Date(epochSeconds * 1000);
-  const pad = (n: number): string => String(n).padStart(2, "0");
-  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
-}
-
+/** Issue #26 / #352: an ICS calendar file for a booking. Only the booking's
+ * own client or provider may download it. Locked, disputed and settled
+ * bookings are served; a cancelled or refunded booking keeps the same UID
+ * with `STATUS:CANCELLED` so subscribed calendars withdraw the event. A
+ * booking with no appointment time on record is still refused. The file is
+ * built only by `services/calendar.ts` and carries no escrow secrets. */
 app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   const bookingId = c.req.param("id");
   if (!bookingId) {
     return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
   }
   try {
-    const { booking } = await getBookingForClientOrProvider(db, bookingId, c.get("walletAddress"));
-    if (booking.escrowState !== "locked") {
+    const { booking, role } = await getBookingForClientOrProvider(db, bookingId, c.get("walletAddress"));
+    const cancelled = booking.escrowState === "refunded" || booking.declinedAt !== null || booking.holdReleasedAt !== null;
+    if (booking.escrowState === null && !cancelled) {
       return c.json({ code: "BOOKING_STATE", message: "An ICS download is only offered for a locked booking." }, 409);
     }
     const profile = await getProviderProfileById(db, booking.providerProfileId);
@@ -1768,24 +1761,14 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     if (startsAt === null) {
       return c.json({ code: "BOOKING_STATE", message: "This booking has no appointment time on record." }, 409);
     }
-    const endsAt = startsAt + profile.sessionLengthMinutes * 60;
-    const nowIcs = formatIcsTime(Math.floor(Date.now() / 1000));
-    const ics = [
-      "BEGIN:VCALENDAR",
-      "VERSION:2.0",
-      "PRODID:-//Pactly//Booking//EN",
-      "CALSCALE:GREGORIAN",
-      "BEGIN:VEVENT",
-      `UID:${bookingId}@pactly`,
-      `DTSTAMP:${nowIcs}`,
-      `DTSTART:${formatIcsTime(startsAt)}`,
-      `DTEND:${formatIcsTime(endsAt)}`,
-      `SUMMARY:Pactly appointment — ${escapeIcsText(profile.displayName || profile.id)}`,
-      `DESCRIPTION:Pactly booking ${escapeIcsText(bookingId)}. Deposit held in escrow by Trustless Work.`,
-      `URL:https://${config.pactlyHomeDomain}/book/${booking.providerProfileId}?slot=${startsAt}`,
-      "END:VEVENT",
-      "END:VCALENDAR",
-    ].join("\r\n");
+    const now = Math.floor(Date.now() / 1000);
+    const ics = buildBookingCalendarFile({
+      booking,
+      profile,
+      startsAt,
+      role: role === "provider" ? "provider" : "client",
+      now,
+    });
     return new Response(ics, {
       headers: {
         "content-type": "text/calendar; charset=utf-8",

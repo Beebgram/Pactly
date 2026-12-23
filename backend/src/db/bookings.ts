@@ -298,7 +298,13 @@ export async function releaseUnpaidHoldsForProviderDate(
 
     if (released.length > 0) {
       tx.update(bookings)
-        .set({ holdExpiresAt: now, holdReleasedAt: now, holdReleaseReason: "shop-closed-date" })
+        .set({
+          holdExpiresAt: now,
+          holdReleasedAt: now,
+          holdReleaseReason: "shop-closed-date",
+          calendarRevision: sql`${bookings.calendarRevision} + 1`,
+          calendarUpdatedAt: now,
+        })
         .where(
           and(
             inArray(
@@ -362,7 +368,12 @@ export async function rescheduleBookingSlot(
 
     const result = tx
       .update(bookings)
-      .set({ slotId: newSlotId, cancelDeadline: newCancelDeadline })
+      .set({
+        slotId: newSlotId,
+        cancelDeadline: newCancelDeadline,
+        calendarRevision: sql`${bookings.calendarRevision} + 1`,
+        calendarUpdatedAt: now,
+      })
       .where(and(eq(bookings.id, bookingId), eq(bookings.slotId, expectedSlotId), eq(bookings.escrowState, "locked")))
       .run();
     return result.changes > 0;
@@ -392,7 +403,15 @@ export async function getBookingsByIds(db: Db, ids: string[]): Promise<BookingRo
  * never `balanceState`, which is a different owner's column (AD-3).
  * Throws if `id` matches no row, rather than silently writing nothing. */
 export function updateEscrowStateSync(db: DbOrTx, id: string, escrowState: EscrowState): void {
-  const result = db.update(bookings).set({ escrowState }).where(eq(bookings.id, id)).run();
+  const result = db
+    .update(bookings)
+    .set({
+      escrowState,
+      calendarRevision: sql`${bookings.calendarRevision} + 1`,
+      calendarUpdatedAt: Math.floor(Date.now() / 1000),
+    })
+    .where(eq(bookings.id, id))
+    .run();
   if (result.changes === 0) {
     throw new TypeError(`No booking exists with id "${id}"`);
   }
@@ -426,7 +445,11 @@ export async function updateClientEmail(db: Db, id: string, clientEmail: string 
 export function updateEscrowStateIfNotTerminalSync(db: DbOrTx, id: string, escrowState: EscrowState): boolean {
   const result = db
     .update(bookings)
-    .set({ escrowState })
+    .set({
+      escrowState,
+      calendarRevision: sql`${bookings.calendarRevision} + 1`,
+      calendarUpdatedAt: Math.floor(Date.now() / 1000),
+    })
     .where(
       and(
         eq(bookings.id, id),
@@ -1167,7 +1190,12 @@ export async function markBookingArrived(db: Db, bookingId: string, arrivedAt: n
 export async function declineBookingHold(db: Db, bookingId: string, now: number): Promise<boolean> {
   const result = await db
     .update(bookings)
-    .set({ declinedAt: now, holdExpiresAt: now - 1 })
+    .set({
+      declinedAt: now,
+      holdExpiresAt: now - 1,
+      calendarRevision: sql`${bookings.calendarRevision} + 1`,
+      calendarUpdatedAt: now,
+    })
     .where(
       and(
         eq(bookings.id, bookingId),

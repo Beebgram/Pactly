@@ -535,6 +535,12 @@ export const bookings = sqliteTable("bookings", {
   clientReminderShownAt: integer("client_reminder_shown_at"),
   /** Issue #152: client choice to silence reminder on this booking. */
   clientReminderSilenced: integer("client_reminder_silenced", { mode: "boolean" }).notNull().default(false),
+  /** Issue #352: increments whenever the booking's appointment time or
+   * cancellation status changes; becomes the calendar event's SEQUENCE. */
+  calendarRevision: integer("calendar_revision").notNull().default(0),
+  /** Issue #352: UTC epoch seconds of the last calendar change, used as
+   * DTSTAMP so a re-downloaded file names when it last changed. */
+  calendarUpdatedAt: integer("calendar_updated_at"),
   /** Issue #35: UTC epoch seconds when provider reminder was shown. Set once,
    * never cleared. When null and appointment is within 24h, reminder is
    * shown to provider. */

@@ -707,6 +707,13 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "client_reminder_silenced")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN client_reminder_silenced INTEGER NOT NULL DEFAULT 0`);
   }
+  // Issue #352: calendar revision and last change time for ICS SEQUENCE/DTSTAMP.
+  if (!hasColumn(sqlite, "bookings", "calendar_revision")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN calendar_revision INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!hasColumn(sqlite, "bookings", "calendar_updated_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN calendar_updated_at INTEGER`);
+  }
   // Issue #261: last, so every column an index names already exists on a
   // database created before that column did.
   createIndexes(sqlite);
