@@ -1074,3 +1074,27 @@ export const jobs = sqliteTable("jobs", {
   consecutiveFailures: integer("consecutive_failures").notNull().default(0),
   runCount: integer("run_count").notNull().default(0),
 });
+
+/**
+ * Issue #353: private calendar subscription feed tokens. One wallet may hold
+ * separate tokens for its client feeds and its shop feeds. Only the SHA-256
+ * hash of the bearer token is stored, never the token itself; the plaintext
+ * is shown once when created or rotated.
+ */
+export const calendarFeedTokens = sqliteTable("calendar_feed_tokens", {
+  id: text("id").primaryKey(),
+  walletAddress: text("wallet_address").notNull(),
+  /** `client` for a client's bookings feed, `provider` for a shop's feed. */
+  role: text("role", { enum: ["client", "provider"] }).notNull(),
+  /** Hex SHA-256 of the token; the plaintext token is never stored. */
+  tokenHash: text("token_hash").notNull().unique(),
+  /** Optional user label for the device/feed list. */
+  label: text("label"),
+  createdAt: integer("created_at").notNull(),
+  /** UTC epoch seconds of the last successful feed fetch. */
+  lastUsedAt: integer("last_used_at"),
+  /** Non-null once revoked; a revoked token is indistinguishable from unknown. */
+  revokedAt: integer("revoked_at"),
+}, (table) => [
+  index("idx_calendar_feed_tokens_wallet").on(table.walletAddress, table.role),
+]);

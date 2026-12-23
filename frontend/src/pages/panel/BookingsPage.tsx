@@ -6,6 +6,7 @@ import { ApiError } from "../../api/client";
 import { useDepositWeekTotals, useOwnProviderProfile, useProviderBookings } from "../../api/hooks";
 import { BookingActions } from "../../components/BookingActions";
 import { BookingCard, BALANCE_STATE_LABEL } from "../../components/BookingCard";
+import { CalendarFeedPanel } from "../../components/CalendarFeedPanel";
 import { Countdown } from "../../components/Countdown";
 import { DeclineHoldButton } from "../../components/DeclineHoldButton";
 import { PageMasthead } from "../../components/PageMasthead";
@@ -151,6 +152,8 @@ export function BookingsPage() {
           </>
         }
       />
+
+      <CalendarFeedPanel session={session} role="provider" />
 
       {/* Issue #163: the week's two totals stay separate -- money returned to
        * clients and money released to the shop are different outcomes, and

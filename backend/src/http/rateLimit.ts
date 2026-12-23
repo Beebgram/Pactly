@@ -26,6 +26,9 @@ export interface RateLimitSettings {
   /** Every `/bookings/...` route and `GET /me/bookings`. Its own bucket,
    * so browsing never eats into booking actions or the reverse. */
   booking: RateLimitRule;
+  /** Issue #353: the public `/calendar/:token.ics` feed. Its own bucket so
+   * calendar apps polling the feed never eat into booking limits. */
+  calendarFeed?: RateLimitRule;
   /** Read the client IP from `X-Forwarded-For` / `X-Real-IP`. Only safe
    * behind a proxy that overwrites those headers (Vercel does); otherwise
    * any client could pick a fresh IP per request. */
@@ -76,6 +79,7 @@ export const defaultRateLimitStore = new RateLimitStore();
  * `/health` is in neither. */
 export const DISCOVERY_PATHS = ["/categories", "/providers", "/providers/:id"] as const;
 export const BOOKING_PATHS = ["/bookings/*", "/me/bookings"] as const;
+export const CALENDAR_FEED_PATHS = ["/calendar/*"] as const;
 
 export function clientIp(c: Context, trustProxy: boolean): string {
   if (trustProxy) {
@@ -131,5 +135,9 @@ export function applyRateLimits<E extends Env>(app: Hono<E>, settings: RateLimit
   const booking = rateLimit("booking", settings.booking, settings);
   for (const path of BOOKING_PATHS) {
     app.use(path, booking);
+  }
+  const calendarFeed = rateLimit("calendar", settings.calendarFeed ?? { max: 60, windowSeconds: 60 }, settings);
+  for (const path of CALENDAR_FEED_PATHS) {
+    app.use(path, calendarFeed);
   }
 }

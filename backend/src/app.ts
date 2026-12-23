@@ -58,6 +58,14 @@ import { getUserByWalletAddress } from "./db/users.js";
 import { getProviderProfileById } from "./db/providerProfiles.js";
 import { getSlotById } from "./db/availabilitySlots.js";
 import { buildBookingCalendarFile } from "./services/calendar.js";
+import {
+  CalendarFeedNotFoundError,
+  createFeedToken,
+  listFeedTokens,
+  renderCalendarFeed,
+  revokeFeedToken,
+  rotateFeedToken,
+} from "./services/calendarFeed.js";
 import { listAdminDecisionAudit } from "./db/adminDecisionAudit.js";
 import { getCategoryById, getCategoryBySlug, insertCategory, updateCategoryVisibility } from "./db/categories.js";
 import { RateUnavailableError, getTryRate } from "./services/rate.js";
@@ -492,6 +500,7 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
   applyRateLimits(app, {
     discovery: { max: config.rateLimitDiscoveryMax, windowSeconds: config.rateLimitWindowSeconds },
     booking: { max: config.rateLimitBookingMax, windowSeconds: config.rateLimitWindowSeconds },
+    calendarFeed: { max: config.rateLimitCalendarMax, windowSeconds: config.rateLimitWindowSeconds },
     trustProxy: config.trustProxy,
     ...options.rateLimit,
   });
@@ -1735,6 +1744,35 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
+/** Issue #353: private calendar subscription feed. The token itself is the
+ * capability; only its hash is stored. Responses carry ETag and Cache-Control
+ * and answer 304 when the client's If-None-Match matches; every unknown,
+ * malformed or revoked token answers the same bare 404. */
+app.get("/calendar/:token", async (c) => {
+  const file = c.req.param("token");
+  if (!file || !file.endsWith(".ics")) {
+    return c.json({ code: "NOT_FOUND", message: "Not found." }, 404);
+  }
+  const rawToken = file.slice(0, -4);
+  try {
+    const feed = await renderCalendarFeed(db, rawToken);
+    const headers = {
+      "content-type": "text/calendar; charset=utf-8",
+      "cache-control": "private, max-age=300",
+      etag: feed.etag,
+    };
+    if (c.req.header("if-none-match") === feed.etag) {
+      return new Response(null, { status: 304, headers });
+    }
+    return new Response(feed.body, { headers });
+  } catch (error) {
+    if (error instanceof CalendarFeedNotFoundError) {
+      return c.json({ code: "NOT_FOUND", message: "Not found." }, 404);
+    }
+    throw error;
+  }
+});
+
 /** Issue #26 / #352: an ICS calendar file for a booking. Only the booking's
  * own client or provider may download it. Locked, disputed and settled
  * bookings are served; a cancelled or refunded booking keeps the same UID
@@ -2047,6 +2085,73 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
    * across every provider, ordered by appointment date (AC2). An empty
    * list is a plain `200` with `bookings: []` -- the "No bookings yet."
    * empty state is the frontend's own job, not an error case here. */
+  // ---------------------------------------------------------------------
+  // Issue #353: private calendar feed tokens. Each wallet can create,
+  // list (with last use, so a subscribed device is visible), rotate and
+  // revoke its own client or shop feeds.
+  // ---------------------------------------------------------------------
+
+  app.get("/me/calendar/feeds", requirePactlyAuth, async (c) => {
+    const feeds = await listFeedTokens(db, c.get("walletAddress"));
+    return c.json({ feeds });
+  });
+
+  app.post("/me/calendar/feeds", requirePactlyAuth, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    const role = body?.role === "provider" ? "provider" : body?.role === "client" ? "client" : undefined;
+    if (!role) {
+      return c.json({ code: "invalid_request", message: "role must be client or provider." }, 400);
+    }
+    const rawLabel = typeof body?.label === "string" ? body.label.trim() : "";
+    if (rawLabel.length > 80) {
+      return c.json({ code: "invalid_request", message: "label must be 80 characters or fewer." }, 400);
+    }
+    try {
+      const created = await createFeedToken(db, c.get("walletAddress"), role, rawLabel || null);
+      return c.json(
+        {
+          id: created.view.id,
+          role: created.view.role,
+          label: created.view.label,
+          createdAt: created.view.createdAt,
+          lastUsedAt: created.view.lastUsedAt,
+          token: created.token,
+          feedPath: created.feedPath,
+        },
+        201,
+      );
+    } catch (error) {
+      if (error instanceof Error && error.message === "NOT_A_PROVIDER") {
+        return c.json({ code: "NOT_A_PROVIDER", message: "No shop profile exists for this wallet." }, 404);
+      }
+      throw error;
+    }
+  });
+
+  app.post("/me/calendar/feeds/:id/rotate", requirePactlyAuth, async (c) => {
+    const id = c.req.param("id");
+    const rotated = id ? await rotateFeedToken(db, c.get("walletAddress"), id) : undefined;
+    if (!rotated) {
+      return c.json({ code: "NOT_FOUND", message: "Not found." }, 404);
+    }
+    return c.json({
+      id: rotated.view.id,
+      role: rotated.view.role,
+      label: rotated.view.label,
+      token: rotated.token,
+      feedPath: rotated.feedPath,
+    });
+  });
+
+  app.delete("/me/calendar/feeds/:id", requirePactlyAuth, async (c) => {
+    const id = c.req.param("id");
+    const revoked = id ? await revokeFeedToken(db, c.get("walletAddress"), id) : false;
+    if (!revoked) {
+      return c.json({ code: "NOT_FOUND", message: "Not found." }, 404);
+    }
+    return c.json({ revoked: true });
+  });
+
   app.get("/me/bookings", requirePactlyAuth, async (c) => {
     const bookingsList = await listBookingsForClient(db, c.get("walletAddress"));
     return c.json({ bookings: bookingsList });

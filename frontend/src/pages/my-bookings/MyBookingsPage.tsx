@@ -5,6 +5,7 @@ import { CalendarCheckIcon } from "@phosphor-icons/react";
 import { silenceBookingReminder, useMyBookings } from "../../api/hooks";
 import type { ClientBookingListItem, ProviderReview } from "../../api/types";
 import { BookingCard } from "../../components/BookingCard";
+import { CalendarFeedPanel } from "../../components/CalendarFeedPanel";
 import { PageMasthead } from "../../components/PageMasthead";
 import { SignInPanel } from "../../components/SignInPanel";
 import { getSession, signOut, type Session } from "../../wallet";
@@ -95,6 +96,8 @@ export function MyBookingsPage() {
           </button>
         }
       />
+
+      <CalendarFeedPanel session={session} role="client" />
 
       {active.length === 0 && (
         <div className="banner" role="status">

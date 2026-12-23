@@ -302,6 +302,17 @@ const STATEMENTS: readonly string[] = [
     type TEXT NOT NULL,
     created_at INTEGER NOT NULL
   )`,
+  // Issue #353: hashed calendar feed tokens, one or more per wallet and role.
+  `CREATE TABLE IF NOT EXISTS calendar_feed_tokens (
+    id TEXT PRIMARY KEY,
+    wallet_address TEXT NOT NULL,
+    role TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    label TEXT,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER,
+    revoked_at INTEGER
+  )`,
 ];
 
 /**
@@ -356,6 +367,8 @@ export const INDEXES: ReadonlyArray<{ name: string; sql: string }> = [
   { name: "idx_webauthn_challenges_expires_at", sql: "ON webauthn_challenges(expires_at)" },
   // Admin audit log, newest first.
   { name: "idx_admin_decision_audit_decided_at", sql: "ON admin_decision_audit(decided_at DESC, id DESC)" },
+  // Issue #353: list a wallet's calendar feed tokens for its role.
+  { name: "idx_calendar_feed_tokens_wallet", sql: "ON calendar_feed_tokens(wallet_address, role)" },
 ];
 
 /**

@@ -186,6 +186,8 @@ export interface Config {
   rateLimitWindowSeconds: number;
   rateLimitDiscoveryMax: number;
   rateLimitBookingMax: number;
+  /** Issue #353: per-IP limit for the public calendar feed route. */
+  rateLimitCalendarMax: number;
   /** Take the client IP from `X-Forwarded-For`. Defaults on under Vercel
    * (which overwrites that header) and off elsewhere, where a client could
    * set it to anything. */
@@ -216,6 +218,7 @@ function loadConfig(): Config {
     rateLimitWindowSeconds: optionalPositiveInt("PACTLY_RATE_LIMIT_WINDOW_SECONDS", 60),
     rateLimitDiscoveryMax: optionalPositiveInt("PACTLY_RATE_LIMIT_DISCOVERY_MAX", 120),
     rateLimitBookingMax: optionalPositiveInt("PACTLY_RATE_LIMIT_BOOKING_MAX", 300),
+    rateLimitCalendarMax: optionalPositiveInt("PACTLY_RATE_LIMIT_CALENDAR_MAX", 60),
     trustProxy: optionalBoolean("PACTLY_TRUST_PROXY", process.env.VERCEL === "1"),
   };
 }
