@@ -11,7 +11,7 @@ use soroban_sdk::{
 };
 
 use crate::storage::{self, DataKey, BUMP_LEDGERS, BUMP_THRESHOLD_LEDGERS};
-use crate::types::{Booking, BookingId, BookingState};
+use crate::types::{Booking, BookingId, BookingState, BookingV1};
 use crate::storage::LEDGER_CLOSE_SECONDS;
 use crate::{
     EscrowContract, EscrowContractClient, Error, MAX_DEADLINE_AHEAD_SECONDS,
@@ -45,6 +45,7 @@ struct Fixture {
     client: Address,
     amount: i128,
     cancel_deadline: u64,
+    late_refund_share_bps: u32,
 }
 
 impl Fixture {
@@ -79,6 +80,7 @@ impl Fixture {
             client,
             amount: 250_000_000,
             cancel_deadline: NOW + 86_400,
+            late_refund_share_bps: 0,
         }
     }
 
@@ -90,6 +92,7 @@ impl Fixture {
             &self.token,
             &self.amount,
             &self.cancel_deadline,
+            &self.late_refund_share_bps,
         )
     }
 
@@ -152,8 +155,21 @@ impl Fixture {
         self.expected_event(symbol_short!("cancelled"))
     }
 
+    /// Issue #351: `forfeited` now carries both sides of the settlement as a
+    /// map, schema version 2.
+    fn expected_forfeited_split(&self, client_amount: i128, provider_amount: i128) -> Vec<(Address, Vec<Val>, Val)> {
+        let topics: Vec<Val> = (symbol_short!("forfeited"), self.booking_id.clone()).into_val(&self.env);
+        let mut data = soroban_sdk::Map::new(&self.env);
+        data.set(Symbol::new(&self.env, "client_amount"), client_amount);
+        data.set(Symbol::new(&self.env, "provider_amount"), provider_amount);
+        vec![
+            &self.env,
+            (self.contract_id.clone(), topics, data.into_val(&self.env)),
+        ]
+    }
+
     fn expected_forfeited_event(&self) -> Vec<(Address, Vec<Val>, Val)> {
-        self.expected_event(symbol_short!("forfeited"))
+        self.expected_forfeited_split(0, self.amount)
     }
 
     /// Everything a rejected call must leave exactly as it found it.
@@ -330,6 +346,7 @@ fn booking_round_trips_through_the_storage_helper() {
         amount: 250_000_000_i128,
         cancel_deadline: 1_767_225_600_u64,
         state: BookingState::Locked,
+        late_refund_share_bps: 0,
     };
 
     env.as_contract(&contract_id, || {
@@ -378,6 +395,7 @@ fn writes_extend_the_persistent_ttl_to_the_bump_window() {
         amount: 1_i128,
         cancel_deadline: 1_767_225_600_u64,
         state: BookingState::Locked,
+        late_refund_share_bps: 0,
     };
 
     env.as_contract(&contract_id, || {
@@ -387,7 +405,7 @@ fn writes_extend_the_persistent_ttl_to_the_bump_window() {
         let storage = env.storage().persistent();
         assert_eq!(storage.get_ttl(&DataKey::Admin), BUMP_LEDGERS);
         assert_eq!(
-            storage.get_ttl(&DataKey::Booking(booking_id.clone())),
+            storage.get_ttl(&DataKey::BookingV2(booking_id.clone())),
             BUMP_LEDGERS
         );
     });
@@ -466,6 +484,7 @@ fn deposit_is_locked_and_the_balances_move() {
                 amount: f.amount,
                 cancel_deadline: f.cancel_deadline,
                 state: BookingState::Locked,
+                late_refund_share_bps: 0,
             }
         );
     });
@@ -484,7 +503,7 @@ fn locking_a_deposit_bumps_the_bookings_ttl() {
             f.env
                 .storage()
                 .persistent()
-                .get_ttl(&DataKey::Booking(f.booking_id.clone())),
+                .get_ttl(&DataKey::BookingV2(f.booking_id.clone())),
             BUMP_LEDGERS
         );
     });
@@ -507,6 +526,7 @@ fn duplicate_booking_id_is_rejected_and_changes_nothing() {
         &f.token,
         &(f.amount * 2),
         &f.cancel_deadline,
+        &0,
     );
 
     assert_eq!(second, Err(Ok(Error::BookingExists)));
@@ -547,6 +567,7 @@ fn a_second_booking_under_a_distinct_id_coexists_with_the_first() {
             &f.token,
             &second_amount,
             &second_deadline,
+            &0,
         ),
         Ok(Ok(()))
     );
@@ -650,6 +671,7 @@ fn a_ledger_timestamp_near_the_end_of_time_does_not_wrap_the_deadline_bound() {
         &f.token,
         &f.amount,
         &u64::MAX,
+        &0,
     );
 
     assert_eq!(result, Ok(Ok(())));
@@ -676,6 +698,7 @@ fn create_booking_before_initialize_reports_not_initialized() {
         &token,
         &250_000_000_i128,
         &(NOW + 86_400),
+        &0,
     );
 
     assert_eq!(result, Err(Ok(Error::NotInitialized)));
@@ -746,6 +769,7 @@ fn create_booking_checks_authorization_before_validation_and_storage() {
         &f.token,
         &0_i128,
         &f.cancel_deadline,
+        &0,
     );
 
     assert_eq!(
@@ -925,6 +949,7 @@ fn deposit_is_released_and_the_professional_is_paid() {
                 amount: f.amount,
                 cancel_deadline: f.cancel_deadline,
                 state: BookingState::Released,
+                late_refund_share_bps: 0,
             }
         );
     });
@@ -1167,6 +1192,7 @@ fn releasing_one_booking_leaves_another_untouched() {
         &f.token,
         &second_amount,
         &(f.cancel_deadline + 3_600),
+        &0,
     );
 
     assert_eq!(f.release(), Ok(Ok(())));
@@ -1222,6 +1248,7 @@ fn assert_only_the_state_moved(f: &Fixture, state: BookingState) {
                 amount: f.amount,
                 cancel_deadline: f.cancel_deadline,
                 state,
+                late_refund_share_bps: 0,
             }
         );
     });
@@ -1739,7 +1766,7 @@ fn every_settlement_path_bumps_the_bookings_ttl() {
             .ledger()
             .set_sequence_number(sequence + 2 * (BUMP_LEDGERS - BUMP_THRESHOLD_LEDGERS));
 
-        let key = DataKey::Booking(f.booking_id.clone());
+        let key = DataKey::BookingV2(f.booking_id.clone());
         f.env.as_contract(&f.contract_id, || {
             assert!(
                 f.env.storage().persistent().get_ttl(&key) < BUMP_THRESHOLD_LEDGERS,
@@ -1815,6 +1842,7 @@ fn cancelling_one_booking_leaves_another_untouched() {
         &f.token,
         &second_amount,
         &(f.cancel_deadline + 3_600),
+        &0,
     );
 
     assert_eq!(f.cancel_by_professional(), Ok(Ok(())));
@@ -1854,6 +1882,7 @@ fn claiming_one_no_show_leaves_another_booking_untouched() {
         &f.token,
         &second_amount,
         &second_deadline,
+        &0,
     );
 
     f.env.ledger().set_timestamp(f.cancel_deadline + 1);
@@ -1877,5 +1906,120 @@ fn claiming_one_no_show_leaves_another_booking_untouched() {
             storage::get_booking(&f.env, &second_id).unwrap().state,
             BookingState::Locked
         );
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Issue #351: late-cancellation refund share, schema version 2 events.
+// ---------------------------------------------------------------------------
+
+fn fixture_with_share(amount: i128, share: u32) -> Fixture {
+    let mut f = Fixture::new(1_000_000_000);
+    f.amount = amount;
+    f.late_refund_share_bps = share;
+    f.create().unwrap().unwrap();
+    f
+}
+
+#[test]
+fn a_late_cancellation_with_a_partial_share_splits_in_one_invocation() {
+    let f = fixture_with_share(250_000_000, 2_500);
+    f.env.ledger().set_timestamp(f.cancel_deadline + 1);
+
+    assert_eq!(f.cancel_by_client(), Ok(Ok(())));
+
+    let client_share = 62_500_000_i128;
+    let provider_share = 187_500_000_i128;
+    assert_eq!(f.own_events(), f.expected_forfeited_split(client_share, provider_share));
+
+    let token = f.token_client();
+    assert_eq!(token.balance(&f.client), 1_000_000_000 - f.amount + client_share);
+    assert_eq!(token.balance(&f.professional), provider_share);
+    assert_eq!(token.balance(&f.contract_id), 0, "no dust left in the contract");
+    f.env.as_contract(&f.contract_id, || {
+        assert_eq!(storage::get_booking(&f.env, &f.booking_id).unwrap().state, BookingState::Released);
+    });
+}
+
+#[test]
+fn a_late_cancellation_with_a_full_share_refunds_like_an_on_time_cancel() {
+    let f = fixture_with_share(250_000_000, 10_000);
+    f.env.ledger().set_timestamp(f.cancel_deadline + 1);
+
+    assert_eq!(f.cancel_by_client(), Ok(Ok(())));
+
+    assert_eq!(f.own_events(), f.expected_refunded_event());
+    assert_eq!(f.token_client().balance(&f.professional), 0);
+    assert_eq!(f.token_client().balance(&f.client), 1_000_000_000);
+    f.env.as_contract(&f.contract_id, || {
+        assert_eq!(storage::get_booking(&f.env, &f.booking_id).unwrap().state, BookingState::Refunded);
+    });
+}
+
+#[test]
+fn a_late_cancellation_with_a_zero_share_forfeits_everything() {
+    let f = fixture_with_share(250_000_000, 0);
+    f.env.ledger().set_timestamp(f.cancel_deadline + 1);
+
+    assert_eq!(f.cancel_by_client(), Ok(Ok(())));
+
+    assert_eq!(f.own_events(), f.expected_forfeited_event());
+    assert_eq!(f.token_client().balance(&f.professional), 250_000_000);
+    assert_eq!(f.token_client().balance(&f.client), 1_000_000_000 - 250_000_000);
+}
+
+#[test]
+fn a_one_stroop_deposit_at_half_share_keeps_the_remainder_with_the_provider() {
+    let f = fixture_with_share(1, 5_000);
+    f.env.ledger().set_timestamp(f.cancel_deadline + 1);
+
+    assert_eq!(f.cancel_by_client(), Ok(Ok(())));
+
+    // floor(1 * 5000 / 10000) = 0 for the client, 1 for the provider.
+    assert_eq!(f.own_events(), f.expected_forfeited_split(0, 1));
+    let token = f.token_client();
+    assert_eq!(token.balance(&f.client), 1_000_000_000 - 1);
+    assert_eq!(token.balance(&f.professional), 1);
+    assert_eq!(token.balance(&f.contract_id), 0);
+}
+
+#[test]
+fn a_share_above_10000_is_rejected_and_changes_nothing() {
+    let mut f = Fixture::new(1_000_000_000);
+    f.late_refund_share_bps = 10_001;
+    let before = f.snapshot();
+
+    assert_eq!(f.create(), Err(Ok(Error::InvalidRefundShare)));
+    assert_eq!(f.snapshot(), before);
+    assert!(f.own_events().events().is_empty());
+}
+
+#[test]
+fn a_legacy_v1_booking_decodes_with_zero_share_and_forfeits_late() {
+    let f = Fixture::new(1_000_000_000);
+    f.env.as_contract(&f.contract_id, || {
+        let legacy = BookingV1 {
+            professional: f.professional.clone(),
+            client: f.client.clone(),
+            token: f.token.clone(),
+            amount: f.amount,
+            cancel_deadline: f.cancel_deadline,
+            state: BookingState::Locked,
+        };
+        f.env.storage().persistent().set(&DataKey::Booking(f.booking_id.clone()), &legacy);
+        assert!(storage::has_booking(&f.env, &f.booking_id));
+        let decoded = storage::get_booking(&f.env, &f.booking_id).unwrap();
+        assert_eq!(decoded.late_refund_share_bps, 0);
+        // Copy the same funds into the contract as `create_booking` would.
+    });
+    StellarAssetClient::new(&f.env, &f.token).mint(&f.contract_id, &f.amount);
+
+    f.env.ledger().set_timestamp(f.cancel_deadline + 1);
+    assert_eq!(f.cancel_by_client(), Ok(Ok(())));
+
+    assert_eq!(f.own_events(), f.expected_forfeited_event());
+    assert_eq!(f.token_client().balance(&f.professional), f.amount);
+    f.env.as_contract(&f.contract_id, || {
+        assert_eq!(storage::get_booking(&f.env, &f.booking_id).unwrap().state, BookingState::Released);
     });
 }
